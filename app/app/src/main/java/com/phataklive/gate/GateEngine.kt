@@ -61,6 +61,10 @@ class GateEngine(private val db: PhatakDb) {
         private const val MERGE_GAP_SEC = 180
         private const val STATION_LIMIT_KM = 0.6
         private const val MAX_OFF_TRACK_KM = 1.2
+        /** a train position older than this says too little about where the train is now */
+        private const val POS_MAX_AGE_SEC = 20 * 60
+        /** stations are joined by straight lines; real track bends away from them by up to this much */
+        private const val POS_MAX_OFF_KM = 3.0
         val IST: ZoneId = ZoneId.of("Asia/Kolkata")
         /** "7:23 PM" in IST, built by hand: Android's formatter may put a narrow no-break space before PM. */
         fun fmt(epochSec: Long): String {
@@ -98,6 +102,59 @@ class GateEngine(private val db: PhatakDb) {
             row.trainNo == trainNo || (row.trainNo == null && row.trainName.equals(trainName, ignoreCase = true))
         }.minByOrNull { abs((it.schedEpochSec ?: it.estEpochSec) - schedEpoch) }
             ?.takeIf { abs((it.schedEpochSec ?: it.estEpochSec) - schedEpoch) < 6 * 3600 }
+    }
+
+    // ---------------------------------------------------------------- live GPS position -> time
+
+    private val routes = HashMap<String, List<PhatakDb.RouteStop>>()
+    private fun routeOf(no: String) = routes.getOrPut(no) { db.route(no).second }
+
+    /**
+     * When the train reaches timetable minute [targetAbs] of its run, worked out from the GPS position Google
+     * reports for it: find where the train is on its route, then add the timetable's running time from there.
+     * Google's own estimate carries the delay last reported at a station and can lag several minutes behind a
+     * train that is making up time; the position does not. Returns null when there is no usable position.
+     */
+    private fun positionEta(no: String, start: LocalDate, targetAbs: Double, lv: LiveDeparture, nowSec: Long): Long? {
+        val pos = lv.trainPos ?: return null
+        val ts = lv.trainPosEpochSec ?: return null
+        if (nowSec - ts > POS_MAX_AGE_SEC || ts > nowSec + 120) return null
+        val route = routeOf(no)
+        if (route.size < 2) return null
+        // standing at a station: it leaves at its departure time or later, never before
+        val at = route.withIndex().filter { Geo.km(pos, it.value.pos) < STATION_LIMIT_KM }
+            .minByOrNull { abs(epoch(start, it.value.depAbs.toDouble()) - ts) }?.value
+        var eta: Long
+        if (at != null) {
+            val leaves = maxOf(ts, epoch(start, at.depAbs.toDouble()))
+            eta = leaves + ((targetAbs - at.depAbs) * 60).roundToLong()
+            if (targetAbs < at.arrAbs) return eta.coerceAtMost(ts)          // the gate is behind it: already passed
+        } else {
+            var best: Pair<Double, Double>? = null   // (offTrack, posAbs)
+            for (i in 0 until route.size - 1) {
+                val a = route[i]; val b = route[i + 1]
+                val (t, off) = Geo.project(pos, a.pos, b.pos)
+                if (t < -0.05 || t > 1.05 || off > POS_MAX_OFF_KM) continue
+                val posAbs = a.depAbs + t.coerceIn(0.0, 1.0) * (b.arrAbs - a.depAbs)
+                // of two candidate sections, prefer the one that fits this run's timing
+                if (best == null || off < best.first) best = off to posAbs
+            }
+            val posAbs = best?.second ?: return null
+            eta = ts + ((targetAbs - posAbs) * 60).roundToLong()
+            if (targetAbs < posAbs) return eta                                // already passed
+        }
+        // not there yet: it can't arrive before now
+        return maxOf(eta, nowSec)
+    }
+
+    /** Delay in seconds for this run: from the train's GPS position when usable, else Google's estimate. */
+    private fun liveDelay(no: String, start: LocalDate, targetAbs: Double, lv: LiveDeparture?, nowSec: Long): Long {
+        if (lv == null) return 0L
+        val google = if (lv.schedEpochSec != null) lv.estEpochSec - lv.schedEpochSec else 0L
+        val sched = epoch(start, targetAbs)
+        val byPos = positionEta(no, start, targetAbs, lv, nowSec)?.minus(sched)
+        // a position that disagrees wildly with Google belongs to another run: ignore it
+        return if (byPos != null && abs(byPos - google) < 45 * 60) byPos else google
     }
 
     // ---------------------------------------------------------------- gate placement
@@ -175,11 +232,7 @@ class GateEngine(private val db: PhatakDb) {
                 val schedAtStation = epoch(start, p.stop.depAbs.toDouble())
                 val board = live[p.station.code]
                 val lv = matchLive(board, no, p.stop.trainName, schedAtStation)
-                val delaySec = when {
-                    lv == null -> 0L
-                    lv.schedEpochSec != null -> lv.estEpochSec - lv.schedEpochSec
-                    else -> 0L   // real-time and on time
-                }
+                val delaySec = liveDelay(no, start, p.gateAbsMin, lv, nowSec)
                 val pass = sched + delaySec
                 val close = pass - (p.leadMin * 60).roundToLong()
                 val open = pass + OPEN_AFTER_MIN * 60
@@ -268,7 +321,7 @@ class GateEngine(private val db: PhatakDb) {
             for (start in runsInWindow(self, absMin, nowSec - 6 * 3600, to)) {
                 val sched = epoch(start, absMin)
                 val lv = matchLive(live, self.trainNo, self.trainName, sched)
-                val delay = if (lv?.schedEpochSec != null) lv.estEpochSec - lv.schedEpochSec else 0L
+                val delay = liveDelay(self.trainNo, start, absMin, lv, nowSec)
                 val t = sched + delay
                 if (t < nowSec - 120 || t > to) continue
                 if (self.halt == 0 && lv == null && t > nowSec + 90 * 60) continue   // far-off pass-throughs: less noise

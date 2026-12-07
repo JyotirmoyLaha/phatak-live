@@ -20,8 +20,8 @@ android {
         applicationId = "com.phataklive"
         minSdk = 29
         targetSdk = 36
-        versionCode = 22
-        versionName = "1.3.9"
+        versionCode = 23
+        versionName = "1.4.0"
 
     }
 
