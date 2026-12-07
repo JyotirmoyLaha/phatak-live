@@ -733,8 +733,8 @@ private fun look(st: GateState, t: Strings): Look {
 
 /** "Opens in 4 min" / "Closes in 12 min" / "Clear for the next 3 hours". */
 private fun countdown(g: GateStatus, t: Strings, now: Long): Pair<String, String> = when {
-    g.state == GateState.CLOSED && g.windowOpen != null -> t.opensIn to t.duration(((g.windowOpen - now) / 60).toInt().coerceAtLeast(0))
-    g.windowClose != null -> t.closesIn to t.duration(((g.windowClose - now) / 60).toInt().coerceAtLeast(0))
+    g.state == GateState.CLOSED && g.windowOpen != null -> t.opensIn to t.duration(((g.windowOpen - now + 59) / 60).toInt().coerceAtLeast(0))
+    g.windowClose != null -> t.closesIn to t.duration(((g.windowClose - now + 59) / 60).toInt().coerceAtLeast(0))
     else -> "" to t.clearFor
 }
 

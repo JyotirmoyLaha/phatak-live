@@ -124,6 +124,14 @@ class GateEngine(private val db: PhatakDb) {
                 abs = self.depAbs + tc * run
                 lead = tc * run + CLOSE_AHEAD_MIN + if (self.halt == 0 && prev != null) THROUGH_EXTRA_MIN else 0
                 if (Geo.km(gate, o.pos) < STATION_LIMIT_KM) lead = min(lead, STATION_GATE_MAX_LEAD_MIN.toDouble())
+                if (atStation && prev != null) {
+                    // a gate inside this station's limits goes down for the train's ARRIVAL (reception signals),
+                    // even on the leaving side, and stays down through the halt until the train has passed it
+                    var inRun = (self.arrAbs - prev.depAbs).toDouble(); if (inRun < 0) inRun += 1440
+                    val arrLead = min(inRun + CLOSE_AHEAD_MIN + if (prev.halt == 0) THROUGH_EXTRA_MIN else 0,
+                        STATION_GATE_MAX_LEAD_MIN.toDouble())
+                    lead = maxOf(lead, abs - self.arrAbs + arrLead)
+                }
             } else {
                 // the train leaves [other], passes the gate, then reaches this station
                 var run = (self.arrAbs - other.depAbs).toDouble(); if (run < 0) run += 1440
