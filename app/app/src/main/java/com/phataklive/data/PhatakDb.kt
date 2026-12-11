@@ -33,6 +33,31 @@ class PhatakDb private constructor(private val db: SQLiteDatabase) {
         return out.sortedBy { it.distanceKm }.take(limit)
     }
 
+    /**
+     * Pairs of consecutive stops (from, to) of any train whose straight line runs past [gate] within [maxOffKm]:
+     * this finds non-stopping trains whose neighbouring stops are both far from the gate (an express that runs
+     * through several small stations). Only pairs that start within [radiusKm] are looked at.
+     */
+    fun segmentsPast(gate: LatLng, radiusKm: Double, maxOffKm: Double): List<Pair<Station, Station>> {
+        val near = nearbyStations(gate, radiusKm, limit = 400, passengerOnly = false)
+        if (near.isEmpty()) return emptyList()
+        val byCode = near.associateBy { it.code }
+        val out = ArrayList<Pair<Station, Station>>()
+        db.rawQuery(
+            "select distinct a.station, b.station from stop a join stop b on b.train_no = a.train_no and b.seq = a.seq + 1 " +
+                "where a.station in (${near.joinToString(",") { "?" }})",
+            near.map { it.code }.toTypedArray(),
+        ).use { c ->
+            while (c.moveToNext()) {
+                val a = byCode[c.getString(0)] ?: continue
+                val b = byCode[c.getString(1)] ?: station(c.getString(1)) ?: continue
+                val (t, off) = Geo.project(gate, a.pos, b.pos)
+                if (t in -0.05..1.05 && off <= maxOffKm) out += a to b
+            }
+        }
+        return out
+    }
+
     fun station(code: String): Station? =
         db.rawQuery("select code, name, lat, lng from station where code = ?", arrayOf(code)).use { c ->
             if (c.moveToFirst()) Station(c.getString(0), c.getString(1), LatLng(c.getDouble(2), c.getDouble(3))) else null

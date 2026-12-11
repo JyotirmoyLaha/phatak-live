@@ -61,6 +61,11 @@ class GateEngine(private val db: PhatakDb) {
         private const val MERGE_GAP_SEC = 180
         private const val STATION_LIMIT_KM = 0.6
         private const val MAX_OFF_TRACK_KM = 1.2
+        /** stops this far from a gate are searched for trains that run past it without stopping in between */
+        private const val SEGMENT_SEARCH_KM = 60.0
+        /** a gate this close to a station is on that station's line: a through section must pass the station too */
+        private const val ANCHOR_KM = 3.0
+        private const val ANCHOR_OFF_KM = 1.5
         /** a train position older than this says too little about where the train is now */
         private const val POS_MAX_AGE_SEC = 20 * 60
         /** stations are joined by straight lines; real track bends away from them by up to this much */
@@ -160,7 +165,9 @@ class GateEngine(private val db: PhatakDb) {
     // ---------------------------------------------------------------- gate placement
 
     /** [leadMin]: how long before the train reaches the gate it goes down */
-    private data class Placement(val station: Station, val stop: StopTime, val gateAbsMin: Double, val offTrackKm: Double, val leadMin: Double)
+    private data class Placement(val station: Station, val stop: StopTime, val gateAbsMin: Double, val offTrackKm: Double, val leadMin: Double,
+                                 /** runs past without a stop near the gate: its time is spread over a long section */
+                                 val throughTrain: Boolean = false)
 
     private fun place(gate: LatLng, s: Station, self: StopTime, prev: StopTime?, next: StopTime?): Placement? {
         // gate at this station: best possible fit, so the train is timed (and live-matched) here
@@ -225,13 +232,34 @@ class GateEngine(private val db: PhatakDb) {
             }
         }
 
+        // trains that run through without stopping anywhere near the gate: their timetable jumps from a stop
+        // far on one side to a stop far on the other (Khana -> Bolpur past Guskara). Any pair of consecutive
+        // stops whose line runs past the gate counts. When the gate is next to a station, that station must lie
+        // on the same line too, so a chord of some other railway that happens to cross near the gate is ignored.
+        val nearCodes = stations.map { it.code }.toHashSet()
+        val anchor = nearest?.takeIf { Geo.km(gate.pos, it.pos) < ANCHOR_KM }
+        for ((a, b) in db.segmentsPast(gate.pos, SEGMENT_SEARCH_KM, MAX_OFF_TRACK_KM)) {
+            if (a.code in nearCodes || b.code in nearCodes) continue          // already timed above
+            if (anchor != null) {
+                val (t, off) = Geo.project(anchor.pos, a.pos, b.pos)
+                if (t !in -0.05..1.05 || off > ANCHOR_OFF_KM) continue
+            }
+            for ((self, prev, next) in db.trainsAt(a.code)) {
+                if (next?.stationCode != b.code || self.trainNo in bestByTrain) continue
+                val p = place(gate.pos, a, self, null, next) ?: continue
+                bestByTrain[self.trainNo] = p.copy(throughTrain = true)
+            }
+        }
+
         val passes = ArrayList<GatePass>()
         for ((no, p) in bestByTrain) {
             for (start in runsInWindow(p.stop, p.gateAbsMin, from - 6 * 3600, to)) {
                 val sched = epoch(start, p.gateAbsMin)
                 val schedAtStation = epoch(start, p.stop.depAbs.toDouble())
-                val board = live[p.station.code]
-                val lv = matchLive(board, no, p.stop.trainName, schedAtStation)
+                // a through train is timed from a far station whose live board is not fetched: try the gate's own station
+                val own = live[p.station.code]
+                val board = own ?: if (p.throughTrain) nearest?.let { live[it.code] } else null
+                val lv = matchLive(board, no, p.stop.trainName, if (own != null) schedAtStation else sched)
                 val delaySec = liveDelay(no, start, p.gateAbsMin, lv, nowSec)
                 val pass = sched + delaySec
                 val close = pass - (p.leadMin * 60).roundToLong()
