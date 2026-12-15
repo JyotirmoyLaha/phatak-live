@@ -44,6 +44,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.ui.focus.onFocusChanged
+import kotlin.math.roundToInt
+import com.phataklive.data.TrainSighting
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -780,7 +782,10 @@ private fun GateHero(g: GateStatus, t: Strings, now: Long) {
             if (g.window.isNotEmpty()) {
                 Spacer(Modifier.height(12.dp))
                 HorizontalDivider(color = l.fg.copy(alpha = 0.15f))
-                g.window.take(3).forEach { p -> TrainLine(p.trainNo, p.trainName, p.passEpochSec, p.delayMin, p.timeSource, t) }
+                g.window.take(3).forEach { p ->
+                    TrainLine(p.trainNo, p.trainName, p.passEpochSec, p.delayMin, p.timeSource, t)
+                    p.sighting?.let { TrainApproach(p.trainNo, it, p.passEpochSec, now, t) }
+                }
             }
             GoodsNote(t)
         }
@@ -833,6 +838,44 @@ private fun TrainLine(no: String, name: String, time: Long, delayMin: Int, src: 
         DelayChip(delayMin, src, t)
     }
 }
+
+/** Strip from the train's last live position to the gate: "13147 is at Bhedia · 7 km away", the train moving right as it comes. */
+@Composable
+private fun TrainApproach(no: String, s: TrainSighting, passEpochSec: Long, now: Long, t: Strings) {
+    val c = Phatak.c
+    val km = if (s.kmToGate < 3) "%.1f".format(s.kmToGate) else s.kmToGate.roundToInt().toString()
+    // 30 km of line fits the strip; a train farther away waits at its left end
+    val frac = (1f - (s.kmToGate / APPROACH_SPAN_KM).toFloat()).coerceIn(0.04f, 0.92f)
+    val pulse by rememberInfiniteTransition(label = "train").animateFloat(0.35f, 0f, infiniteRepeatable(tween(1200), RepeatMode.Restart), label = "p")
+    Column(Modifier.fillMaxWidth().padding(start = 26.dp, top = 6.dp)
+        .clip(RoundedCornerShape(14.dp)).background(c.live.copy(alpha = 0.07f)).padding(horizontal = 12.dp, vertical = 9.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(if (s.atStation) t.trainAt(no, s.place) else t.trainNear(no, s.place), style = MaterialTheme.typography.labelLarge,
+                modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(t.kmAway(km), style = MaterialTheme.typography.labelLarge, color = c.live)
+        }
+        Canvas(Modifier.fillMaxWidth().height(22.dp).padding(vertical = 4.dp)) {
+            val w = size.width; val h = size.height; val y = h / 2
+            val gx = w - h / 2
+            // rails with sleepers
+            drawLine(c.muted.copy(alpha = 0.5f), Offset(0f, y), Offset(gx, y), strokeWidth = 2.dp.toPx())
+            var x = 4f
+            while (x < gx) { drawLine(c.muted.copy(alpha = 0.3f), Offset(x, y - 4.dp.toPx()), Offset(x, y + 4.dp.toPx()), 1.dp.toPx()); x += 9.dp.toPx() }
+            // stretch already covered, then the gate
+            val tx = frac * gx
+            drawLine(c.live, Offset(tx, y), Offset(gx, y), strokeWidth = 3.dp.toPx())
+            drawCircle(c.closed, h * 0.32f, Offset(gx, y))
+            drawCircle(Color.White, h * 0.13f, Offset(gx, y))
+            // the train, with a live pulse
+            drawCircle(c.live.copy(alpha = pulse), h * 0.55f, Offset(tx, y))
+            drawRoundRect(c.live, Offset(tx - h * 0.45f, y - h * 0.28f), Size(h * 0.9f, h * 0.56f), CornerRadius(h * 0.2f))
+        }
+        Text("${t.reachesGateIn(((passEpochSec - now) / 60).toInt())} · ${t.seenAgo(((now - s.seenEpochSec) / 60).toInt())}",
+            style = MaterialTheme.typography.bodySmall, color = c.muted)
+    }
+}
+
+private const val APPROACH_SPAN_KM = 30.0
 
 @Composable
 private fun DelayChip(delayMin: Int, src: TimeSource, t: Strings) {
@@ -893,7 +936,10 @@ private fun GateCard(g: GateStatus, t: Strings, now: Long) {
                 AnimatedVisibility(expanded) {
                     Column {
                         if (g.windowClose != null && g.windowOpen != null) { Spacer(Modifier.height(10.dp)); WindowBar(g.windowClose, g.windowOpen, now, l.fg, t) }
-                        g.window.take(3).forEach { p -> TrainLine(p.trainNo, p.trainName, p.passEpochSec, p.delayMin, p.timeSource, t) }
+                        g.window.take(3).forEach { p ->
+                            TrainLine(p.trainNo, p.trainName, p.passEpochSec, p.delayMin, p.timeSource, t)
+                            p.sighting?.let { TrainApproach(p.trainNo, it, p.passEpochSec, now, t) }
+                        }
                         GoodsNote(t)
                         Spacer(Modifier.height(8.dp)); OpenInMaps(g, t)
                     }

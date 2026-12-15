@@ -62,6 +62,7 @@ closing soon or closed** right now, with a countdown to the next change and the 
 | Screen | What you get |
 |---|---|
 | 🚦 **Nearby** | A hero card with a pulsing state light, a big countdown ("Opens in 4 min") and a closing-window timeline with a *now* marker. Below it, every other gate (OPEN / CLOSING SOON / CLOSED) and the next 3 hours at each nearby station, including trains that pass without stopping. |
+| 📍 **Train on its way** | Under each coming train, a live strip from where it was last seen to your gate: "13147 is at Bhedia · 7 km away · reaches the gate in about 9 min · seen 2 min ago", the train moving along the line as it comes. |
 | 🔎 **Find gate** | Any gate in India by gate number, town or station, typed in English, Hindi or Bengali. Suggestions appear while you type, and small spelling mistakes are fine. |
 | 🚆 **Trains** | Live delay, where the train was last seen, next stops with platforms, and "Did you mean…?" when a name is ambiguous. Train numbers work in Hindi or Bengali digits too. |
 | 🏷️ **Honest times** | Every time is labelled **LIVE** (confirmed by live data) or **TIMETABLE** (not live-confirmed), and gate times are always shown as estimates. |

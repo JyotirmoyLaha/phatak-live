@@ -12,6 +12,7 @@ import com.phataklive.data.PhatakDb
 import com.phataklive.data.Station
 import com.phataklive.data.StopTime
 import com.phataklive.data.TimeSource
+import com.phataklive.data.TrainSighting
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlin.math.abs
@@ -174,6 +175,38 @@ class GateEngine(private val db: PhatakDb) {
         return best
     }
 
+    /** Kilometres along [route] (stations joined by straight lines) to the point nearest [p], or null when [p] is off the line. */
+    private fun alongKm(route: List<PhatakDb.RouteStop>, p: LatLng, maxOffKm: Double): Double? {
+        var done = 0.0
+        var best: Pair<Double, Double>? = null     // (offTrack, km)
+        for (i in 0 until route.size - 1) {
+            val a = route[i].pos; val b = route[i + 1].pos
+            val len = Geo.km(a, b)
+            val (t, off) = Geo.project(p, a, b)
+            if (t in -0.05..1.05 && off <= maxOffKm && (best == null || off < best.first)) best = off to done + t.coerceIn(0.0, 1.0) * len
+            done += len
+        }
+        return best?.second
+    }
+
+    /**
+     * Where the train was last seen on its way to [gate], from the GPS position on its live row: the nearest station
+     * and the distance left along its line. Null when there is no fresh position or the train is already past the gate.
+     */
+    private fun sighting(no: String, gate: LatLng, lv: LiveDeparture?, nowSec: Long): TrainSighting? {
+        val pos = lv?.trainPos ?: return null
+        val ts = lv.trainPosEpochSec ?: return null
+        if (nowSec - ts > POS_MAX_AGE_SEC || ts > nowSec + 120) return null
+        val route = routeOf(no)
+        if (route.size < 2) return null
+        val trainKm = alongKm(route, pos, POS_MAX_OFF_KM) ?: return null
+        val gateKm = alongKm(route, gate, POS_MAX_OFF_KM) ?: return null
+        val left = gateKm - trainKm
+        if (left < -0.3) return null
+        val st = db.nearbyStations(pos, 8.0, limit = 1).firstOrNull() ?: return null
+        return TrainSighting(st.name, st.distanceKm < 0.8, left.coerceAtLeast(0.0), ts)
+    }
+
     /** Delay in seconds for this run: from the train's GPS position when usable, else Google's estimate. */
     private fun liveDelay(no: String, start: LocalDate, targetAbs: Double, lv: LiveDeparture?, nowSec: Long): Long {
         if (lv == null) return 0L
@@ -325,6 +358,7 @@ class GateEngine(private val db: PhatakDb) {
                     timeSource = if (lv != null) TimeSource.LIVE else TimeSource.SCHEDULED,
                     liveCheckedEpochSec = if (lv != null) board?.fetchedEpochSec else null,
                     viaStation = p.station.name,
+                    sighting = sighting(no, gate.pos, lv, nowSec),
                 )
             }
         }

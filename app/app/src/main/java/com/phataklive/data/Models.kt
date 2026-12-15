@@ -43,6 +43,9 @@ data class Gate(
 
 enum class TimeSource { LIVE, SCHEDULED }
 
+/** Where a train coming to a gate was last seen live: at or near [place], [kmToGate] along its line, at [seenEpochSec]. */
+data class TrainSighting(val place: String, val atStation: Boolean, val kmToGate: Double, val seenEpochSec: Long)
+
 /** A train expected at a gate, with the closing window the app derives from it. */
 data class GatePass(
     val trainNo: String,
@@ -54,6 +57,8 @@ data class GatePass(
     val timeSource: TimeSource,
     val liveCheckedEpochSec: Long?,
     val viaStation: String,
+    /** the train's live position on its way to the gate, when Google has a fresh one */
+    val sighting: TrainSighting? = null,
 )
 
 /** MAYBE_CLOSED: only the timetable says a train is passing now; no live data confirms it (it may be running late) */
