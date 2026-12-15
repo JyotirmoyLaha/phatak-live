@@ -135,7 +135,7 @@ master gives the gateman the train's number and direction; the gateman closes an
 private number (G&SR SR 16.03/4). So the gate stays down for the whole run from the station before it, and the lead
 time depends on where the gate is.
 
-<img src="docs/readme/timing.webp" alt="Gate timing: the gate closes about 3 minutes before the train leaves the station before the gate, stays down while the train runs to it (about 4 to 15 minutes), and opens about 3 minutes after the train has passed." width="100%">
+<img src="docs/readme/timing.webp" alt="Gate timing: the gate closes about 3 minutes before the train leaves the station before the gate, stays down while the train runs to it (about 4 to 10 minutes), and opens about 3 minutes after the train has passed." width="100%">
 
 <details>
 <summary><b>The full rule, with evidence</b></summary>
@@ -143,7 +143,7 @@ time depends on where the gate is.
 
 | | Phatak Live | Evidence |
 |---|---|---|
-| Gate closes | **~3 min before the train leaves the station before the gate**, then stays down while the train runs to it: about 4–15 min before the train reaches the gate | Station master informs the gateman before taking off departure signals; departure signals only after the gateman's private number (G&SR SR 16.03/4 (B) ii, x). After closing, a wait of about 5–10 min is typical at non-interlocked gates ([ETV Bharat, Sept 2026](https://www.etvbharat.com/en/bharat/railways-asks-zones-to-modify-rules-to-strengthen-safety-at-non-interlocked-level-crossing-gates-enn26091703952)) |
+| Gate closes | **~3 min before the train leaves the station before the gate**, then stays down while the train runs to it: about 4–10 min before the train reaches the gate | Station master informs the gateman before taking off departure signals; departure signals only after the gateman's private number (G&SR SR 16.03/4 (B) ii, x). After closing, a wait of about 5–10 min is typical at non-interlocked gates ([ETV Bharat, Sept 2026](https://www.etvbharat.com/en/bharat/railways-asks-zones-to-modify-rules-to-strengthen-safety-at-non-interlocked-level-crossing-gates-enn26091703952)) |
 | Train not stopping at that station | **+3 min**: it runs through on signals cleared while it is still approaching | Signals are not taken off more than 10 min before the train is due (SR 3.36/2) |
 | Gate next to a station, arrival side | at most **10 min** before the train reaches it | Such gates work with the station's signals, cleared at most 10 min ahead (SR 3.36/2) |
 | Gate opens | **~3 min after** the train has passed | Gateman confirms the tail board / tail lamp; on double line and closed-to-traffic gates the station master's permission is also needed, given only when no train is in the section in either direction (SR 16.03/4 (A) ii, (B) xi) |
@@ -151,6 +151,8 @@ time depends on where the gate is.
 | Gate within 600 m of a station | the train is timed at its arrival or its departure there, depending on which side of the station the gate is | |
 | Gate between stations | interpolated by distance along the track between two consecutive stations | |
 | Live train missing from the timetable (specials) | live time at the nearest station ± travel time at ~40 km/h, closing ~8 min ahead | |
+| Express that runs through without stopping | timed live from the stations where it does stop nearby (up to 80 km away), so a train running hours late is not shown at its timetable time | |
+| Only the timetable says a train is due | **MAY BE CLOSED**, not CLOSED: the train may be running late. Special trains (0xxxx) count only when they are running live | |
 | Goods trains | not shown (no timetable); the in-app info box says a gate can also close for them | |
 
 </details>

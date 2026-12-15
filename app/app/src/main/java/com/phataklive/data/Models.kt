@@ -56,7 +56,8 @@ data class GatePass(
     val viaStation: String,
 )
 
-enum class GateState { CLOSED, CLOSING_SOON, OPEN, UNKNOWN }
+/** MAYBE_CLOSED: only the timetable says a train is passing now; no live data confirms it (it may be running late) */
+enum class GateState { CLOSED, CLOSING_SOON, MAYBE_CLOSED, OPEN, UNKNOWN }
 
 data class GateStatus(
     val gate: Gate,

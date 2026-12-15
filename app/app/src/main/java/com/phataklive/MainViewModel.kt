@@ -40,6 +40,8 @@ enum class LocationAccess { UNKNOWN, GRANTED, DENIED, BLOCKED }
 /** Preset search radii in Settings; any other value in range is a custom radius. */
 val RADIUS_PRESETS_KM = listOf(10, 20)
 const val MIN_RADIUS_KM = 1
+/** extra live boards fetched for trains that only stop at stations farther away */
+private const val FAR_BOARDS = 3
 /** Farther than this the nearby scan gets slow and the map lookups too thin to be useful: Find gate covers distant places. */
 const val MAX_RADIUS_KM = 100
 
@@ -225,6 +227,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             liveErrors = res.errors
             _state.update { it.copy(offline = res.live.isEmpty() && res.errors.isNotEmpty(), lastRefreshSec = now()) }
             recompute()
+            // expresses that run through the nearby stations are listed live only at the stations where they stop
+            val far = withContext(Dispatchers.Default) { engine.liveStationsFor(gates.map { it.pos }, live.keys, FAR_BOARDS) }
+            if (far.isNotEmpty() && res.live.isNotEmpty()) {
+                live = live + search.run(far.map { LiveSearch.Call.StationLive(it.name, it.code) }, user, radius.toDouble()).live
+                recompute()
+            }
             _state.update { it.copy(loading = false) }
         }
     }
@@ -296,7 +304,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             val missing = stationsNear.filter { it.code !in live && it.code !in foundLive }.take(3)
             val extra = search.run(missing.map { LiveSearch.Call.StationLive(it.name, it.code) }, user, 30.0).live
-            val all = live + foundLive + extra
+            val near = live + foundLive + extra
+            val far = withContext(Dispatchers.Default) { engine.liveStationsFor(gates.map { it.pos }, near.keys, FAR_BOARDS) }
+            val all = near + if (far.isEmpty()) emptyMap() else
+                search.run(far.map { LiveSearch.Call.StationLive(it.name, it.code) }, user, 30.0).live
             val t = now()
             val found = withContext(Dispatchers.Default) { gates.map { engine.gateStatus(it, user, all, t) } }
             _state.update {
