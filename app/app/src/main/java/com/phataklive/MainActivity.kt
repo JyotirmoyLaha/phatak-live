@@ -31,15 +31,20 @@ import androidx.compose.runtime.getValue
  */
 class MainActivity : ComponentActivity() {
     private val vm: MainViewModel by viewModels()
-    private var askedThisSession = false
+    private val prefs by lazy { getSharedPreferences("settings", MODE_PRIVATE) }
 
     private val askLocation = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
+        if (res.isEmpty()) return@registerForActivityResult      // the dialog was interrupted, not answered
         val granted = res[Manifest.permission.ACCESS_FINE_LOCATION] == true || res[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        // closing the very first dialog without an answer looks the same as "never ask again": ask once more before
+        // sending the user to Settings
+        val first = !prefs.getBoolean("asked_location", false)
+        prefs.edit().putBoolean("asked_location", true).apply()
         vm.onLocationAccess(
             when {
                 granted -> LocationAccess.GRANTED
                 // after a refusal Android only shows the dialog again while a rationale is allowed
-                !shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_COARSE_LOCATION) -> LocationAccess.BLOCKED
+                !first && !shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_COARSE_LOCATION) -> LocationAccess.BLOCKED
                 else -> LocationAccess.DENIED
             },
         )
@@ -54,11 +59,8 @@ class MainActivity : ComponentActivity() {
             nm.cancel(41); nm.cancel(42)
             nm.deleteNotificationChannel("trip"); nm.deleteNotificationChannel("trip_alert")
         }
-        // once per launch: drop any old downloaded update, then look for a newer release on GitHub
-        if (savedInstanceState == null) lifecycleScope.launch {
-            UpdateChecker.clearCache(this@MainActivity)
-            UpdateChecker.check()
-        }
+        // once per launch: drop any old downloaded update (onStart looks for a newer release)
+        if (savedInstanceState == null) lifecycleScope.launch { runCatching { UpdateChecker.clearCache(this@MainActivity) } }
         setContent {
             val theme by vm.state.collectAsState()
             val dark = isDark(theme.theme)
@@ -75,10 +77,8 @@ class MainActivity : ComponentActivity() {
                 MainScreen(
                     vm,
                     onRequestLocation = ::requestLocation,
-                    onOpenAppSettings = {
-                        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
-                    },
-                    onOpenLocationSettings = { startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) },
+                    onOpenAppSettings = { openSettings(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))) },
+                    onOpenLocationSettings = { openSettings(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) },
                 )
             }
         }
@@ -91,9 +91,20 @@ class MainActivity : ComponentActivity() {
         vm.onForeground(true)
     }
 
-    override fun onPause() {
+    override fun onStart() {
+        super.onStart()
+        lifecycleScope.launch { UpdateChecker.check() }
+    }
+
+    // not onPause: in split screen the app stays visible, and must stay up to date, while another app has the focus
+    override fun onStop() {
         vm.onForeground(false)
-        super.onPause()
+        super.onStop()
+    }
+
+    /** A few phones have no page for one of these settings; the main Settings always exists. */
+    private fun openSettings(intent: Intent) {
+        runCatching { startActivity(intent) }.onFailure { runCatching { startActivity(Intent(Settings.ACTION_SETTINGS)) } }
     }
 
     private fun hasLocation() =
@@ -101,7 +112,6 @@ class MainActivity : ComponentActivity() {
             ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
     private fun requestLocation() {
-        askedThisSession = true
         askLocation.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
     }
 }

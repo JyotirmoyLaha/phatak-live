@@ -3,6 +3,7 @@ package com.phataklive.update
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.phataklive.BuildConfig
@@ -48,11 +49,20 @@ object UpdateChecker {
 
     @Volatile private var cancelled = false
 
-    /** Looks for a newer release. Silent on any error: no network just means no update notice. */
+    private const val CHECK_EVERY_MS = 12 * 3600_000L
+    @Volatile private var checkedAt = 0L
+
+    /**
+     * Looks for a newer release, at most every 12 hours: phones keep the app in memory for weeks, so once per launch
+     * would be too rare. Silent on any error: without network it is tried again the next time the app is opened.
+     */
     suspend fun check() = withContext(Dispatchers.IO) {
+        if (checkedAt != 0L && SystemClock.elapsedRealtime() - checkedAt < CHECK_EVERY_MS) return@withContext
+        if (_available.value != null || _download.value !is DownloadState.Idle) return@withContext
         runCatching {
             val req = Request.Builder().url(LATEST_RELEASE_URL).header("Accept", "application/vnd.github+json").build()
             val body = http.newCall(req).execute().use { r -> if (r.isSuccessful) r.body?.string() else null } ?: return@runCatching
+            checkedAt = SystemClock.elapsedRealtime()
             val rel = JSONObject(body)
             if (rel.optBoolean("draft") || rel.optBoolean("prerelease")) return@runCatching
             val latest = rel.getString("tag_name").removePrefix("v")
@@ -104,6 +114,7 @@ object UpdateChecker {
                     }
                 }
             }
+            check(info.apkSize <= 0 || target.length() == info.apkSize) { "incomplete download" }
             _download.value = DownloadState.Ready(target)
         }.onFailure { e ->
             _download.value = if (cancelled) DownloadState.Idle else DownloadState.Failed(e.message ?: "download failed")
@@ -118,7 +129,7 @@ object UpdateChecker {
      * Opens Android's installer for the downloaded APK. Sideloaded apps need the per-app "Install unknown apps"
      * permission once; without it the user is sent to that switch first and taps Install again afterwards.
      */
-    fun install(context: Context, file: File): Boolean {
+    fun install(context: Context, file: File): InstallResult {
         if (!context.packageManager.canRequestPackageInstalls()) {
             runCatching {
                 context.startActivity(
@@ -126,18 +137,20 @@ object UpdateChecker {
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 )
             }
-            return false
+            return InstallResult.NEEDS_PERMISSION
         }
+        // Android may have cleared the cache since the download: offer it again
+        if (!file.exists()) { resetDownload(); return InstallResult.STARTED }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         @Suppress("DEPRECATION")
-        context.startActivity(
-            Intent(Intent.ACTION_INSTALL_PACKAGE)
-                .setDataAndType(uri, "application/vnd.android.package-archive")
-                .putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK),
-        )
-        return true
+        val installer = Intent(Intent.ACTION_INSTALL_PACKAGE)
+            .setDataAndType(uri, "application/vnd.android.package-archive")
+            .putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        return if (runCatching { context.startActivity(installer) }.isSuccess) InstallResult.STARTED else InstallResult.FAILED
     }
+
+    enum class InstallResult { STARTED, NEEDS_PERMISSION, FAILED }
 
     /** Dotted numeric comparison ("1.10" > "1.9"); a "-beta" build counts as older than the same plain release. */
     internal fun isNewer(latest: String, current: String): Boolean {

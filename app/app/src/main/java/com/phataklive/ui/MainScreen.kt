@@ -3,6 +3,7 @@
 
 package com.phataklive.ui
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
@@ -156,6 +157,7 @@ import com.phataklive.R
 import com.phataklive.MainViewModel
 import com.phataklive.Problem
 import com.phataklive.UiState
+import com.phataklive.data.Clock
 import com.phataklive.data.GateState
 import com.phataklive.data.GateStatus
 import com.phataklive.data.StationBoard
@@ -194,7 +196,7 @@ fun MainScreen(
         Box(Modifier.fillMaxSize().hazeSource(haze)) {
         AmbientBackground()
         Column(Modifier.fillMaxSize()) {
-            Header(s, t, onRefresh = vm::refresh, onSettings = { showSettings = true })
+            Header(s, t, onRefresh = { vm.refresh(full = true) }, onSettings = { showSettings = true })
             AnimatedContent(targetState = tab, transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(150)) }, label = "tab") { which ->
                 // pull down to refresh: search tabs repeat their last search, otherwise the nearby scan runs again
                 val repeatGate = which == 1 && s.gateQuery.isNotBlank()
@@ -210,7 +212,7 @@ fun MainScreen(
                         when {
                             repeatGate -> vm.searchGate(s.gateQuery)
                             repeatTrain -> vm.searchTrain(s.trainQuery)
-                            else -> vm.refresh()
+                            else -> vm.refresh(full = true)
                         }
                     },
                     modifier = Modifier.fillMaxSize(),
@@ -230,6 +232,18 @@ fun MainScreen(
     if (showSettings) SettingsSheet(s, t, vm, onFindGate = { showSettings = false; tab = 1 }) { showSettings = false }
     AppUpdate(t)
 }
+
+/** Opens another app; a phone without one that can (no browser, no maps) gets a message instead of a crash. */
+private fun Context.open(intent: Intent, t: Strings) {
+    try {
+        startActivity(intent)
+    } catch (e: RuntimeException) {
+        Toast.makeText(this, t.noApp, Toast.LENGTH_LONG).show()
+    }
+}
+
+/** "7.4 km", with the same digits on every phone (some languages would switch to their own). */
+private fun km(d: Double): String = "%.1f km".format(java.util.Locale.ROOT, d)
 
 /** List padding that keeps the last card clear of the floating bottom bar. */
 @Composable
@@ -251,9 +265,13 @@ private fun AppUpdate(t: Strings) {
         onDownload = { scope.launch { UpdateChecker.downloadApk(ctx) } },
         onCancelDownload = { UpdateChecker.cancelDownload() },
         onInstall = { file ->
-            if (!UpdateChecker.install(ctx, file)) Toast.makeText(ctx, t.allowInstall, Toast.LENGTH_LONG).show()
+            when (UpdateChecker.install(ctx, file)) {
+                UpdateChecker.InstallResult.STARTED -> Unit
+                UpdateChecker.InstallResult.NEEDS_PERMISSION -> Toast.makeText(ctx, t.allowInstall, Toast.LENGTH_LONG).show()
+                UpdateChecker.InstallResult.FAILED -> Toast.makeText(ctx, t.noApp, Toast.LENGTH_LONG).show()
+            }
         },
-        onOpenReleasePage = { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(update.releaseUrl))) },
+        onOpenReleasePage = { ctx.open(Intent(Intent.ACTION_VIEW, Uri.parse(update.releaseUrl)), t) },
         onLater = { UpdateChecker.dismiss() },
     )
 }
@@ -429,7 +447,7 @@ private fun Header(s: UiState, t: Strings, onRefresh: () -> Unit, onSettings: ()
             val where = when {
                 s.locating && s.user == null -> t.locating
                 s.user == null -> "—"
-                else -> s.address ?: "%.4f, %.4f".format(s.user.lat, s.user.lng)
+                else -> s.address ?: "%.4f, %.4f".format(java.util.Locale.ROOT, s.user.lat, s.user.lng)
             }
             Text(where, color = c.onHeader, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false))
@@ -621,7 +639,7 @@ private fun LivePulse(color: Color) {
 
 @Composable
 private fun nowSec(): Long {
-    val v by produceState(System.currentTimeMillis() / 1000) { while (true) { delay(10_000); value = System.currentTimeMillis() / 1000 } }
+    val v by produceState(Clock.now()) { while (true) { delay(5_000); value = Clock.now() } }
     return v
 }
 
@@ -633,11 +651,14 @@ private fun NearbyTab(s: UiState, t: Strings, vm: MainViewModel, onRequestLocati
             Banner(Icons.Rounded.LocationOff, t.deniedTitle, t.deniedBody, t.allowLocation, onRequestLocation)
         }
         if (s.gpsOff) item { Banner(Icons.Rounded.LocationOff, t.gpsOff, t.gpsOffBody, t.turnOn, onOpenLocationSettings) }
+        if (s.noFix) item { Banner(Icons.Rounded.LocationOff, null, t.noFix, null, null) }
+        if (s.failed) item { Banner(Icons.Rounded.WarningAmber, null, t.wentWrong, null, null) }
         if (s.offline) item { Banner(Icons.Rounded.CloudOff, null, t.offline, null, null) }
         item { SectionTitle(t.gatesNear, if (s.loading) t.searching else "${s.gates.size} · ${s.radiusKm} km") }
         when {
             s.loading && s.gates.isEmpty() -> items(2) { Skeleton(150.dp) }
-            s.gates.isEmpty() && s.user != null -> item { EmptyNote(t.noGates) }
+            s.gates.isEmpty() && s.gatesUnsearched -> item { EmptyNote(t.gatesUnsearched) }
+            s.gates.isEmpty() && s.user != null && !s.failed -> item { EmptyNote(t.noGates) }
             else -> {
                 s.gates.firstOrNull()?.let { g -> item(key = "hero") { GateHero(g, t, now) } }
                 items(s.gates.drop(1), key = { "g" + it.gate.pos + it.gate.name }) { GateCard(it, t, now) }
@@ -713,7 +734,8 @@ private fun Skeleton(height: androidx.compose.ui.unit.Dp) {
 }
 
 private fun problemText(p: Problem, t: Strings): String = when (p) {
-    Problem.WaitingForLocation -> t.waitingLocation
+    Problem.NoInternet -> t.noInternet
+    Problem.Failed -> t.wentWrong
     is Problem.NoGateFound -> t.noGateFound(p.query)
     is Problem.NoTrainFound -> t.noTrainFound(p.query)
 }
@@ -730,12 +752,23 @@ private fun look(st: GateState, t: Strings): Look {
         GateState.CLOSING_SOON -> Look(c.soon, c.soonBg, t.closingSoon)
         GateState.MAYBE_CLOSED -> Look(c.soon, c.soonBg, t.maybeClosed)
         GateState.OPEN -> Look(c.open, c.openBg, t.open)
-        GateState.UNKNOWN -> Look(c.muted, MaterialTheme.colorScheme.surfaceVariant, "?")
+        GateState.UNKNOWN -> Look(c.muted, MaterialTheme.colorScheme.surfaceVariant, t.unknown)
     }
 }
 
+/** Trains follow each other so closely that one long closing time comes out: an exact opening time would be a false promise. */
+private fun busyLine(g: GateStatus, now: Long) =
+    (g.state == GateState.CLOSED || g.state == GateState.MAYBE_CLOSED) && g.windowOpen != null && g.windowOpen - now > BUSY_LINE_SEC
+
+private const val BUSY_LINE_SEC = 40 * 60L
+
+/** The trains of the shown closing time that still keep the gate down; ones already gone are left out. */
+private fun coming(g: GateStatus, now: Long) = g.window.filter { it.openEpochSec >= now }.take(3)
+
 /** "Opens in 4 min" / "Closes in 12 min" / "Clear for the next 3 hours". */
 private fun countdown(g: GateStatus, t: Strings, now: Long): Pair<String, String> = when {
+    g.state == GateState.UNKNOWN -> "" to t.unknownBody
+    busyLine(g, now) -> "" to t.busyLine
     (g.state == GateState.CLOSED || g.state == GateState.MAYBE_CLOSED) && g.windowOpen != null -> t.opensIn to t.duration(((g.windowOpen - now + 59) / 60).toInt().coerceAtLeast(0))
     g.windowClose != null -> t.closesIn to t.duration(((g.windowClose - now + 59) / 60).toInt().coerceAtLeast(0))
     else -> "" to t.clearFor
@@ -759,30 +792,31 @@ private fun GateHero(g: GateStatus, t: Strings, now: Long) {
     GlassCard(Modifier.fillMaxWidth(), radius = 26.dp, tint = l.fg) {
         Column(Modifier.padding(18.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                StateLight(l.fg, pulsing = g.state != GateState.OPEN, size = 14.dp)
+                StateLight(l.fg, pulsing = g.state != GateState.OPEN && g.state != GateState.UNKNOWN, size = 14.dp)
                 Text(l.label, color = l.fg, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Black)
                 Spacer(Modifier.weight(1f))
                 if (g.window.isNotEmpty()) SourceChip(g.verified, t)
             }
             Text(g.gate.name, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 8.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text("%.1f km".format(g.distanceKm) + (g.nearestStation?.let { " · ${t.near} ${it.name}" } ?: ""),
+            Text(listOfNotNull(g.distanceKm?.let { km(it) }, g.nearestStation?.let { "${t.near} ${it.name}" }).joinToString(" · "),
                 style = MaterialTheme.typography.bodyMedium, color = c.muted)
             Spacer(Modifier.height(14.dp))
             Row(verticalAlignment = Alignment.Bottom) {
                 Column(Modifier.weight(1f)) {
                     if (label.isNotEmpty()) Text(label, style = MaterialTheme.typography.labelMedium, color = c.muted)
-                    Text(value, style = MaterialTheme.typography.headlineLarge, color = l.fg)
+                    // a sentence instead of a time gets the smaller size
+                    Text(value, color = l.fg, style = if (label.isEmpty()) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineLarge)
                 }
                 OpenInMaps(g, t)
             }
-            if (g.windowClose != null && g.windowOpen != null) {
+            if (g.windowClose != null && g.windowOpen != null && !busyLine(g, now)) {
                 Spacer(Modifier.height(12.dp))
                 WindowBar(g.windowClose, g.windowOpen, now, l.fg, t)
             }
             if (g.window.isNotEmpty()) {
                 Spacer(Modifier.height(12.dp))
                 HorizontalDivider(color = l.fg.copy(alpha = 0.15f))
-                g.window.take(3).forEach { p ->
+                coming(g, now).forEach { p ->
                     TrainLine(p.trainNo, p.trainName, p.passEpochSec, p.delayMin, p.timeSource, t)
                     p.sighting?.let { TrainApproach(p.trainNo, it, p.passEpochSec, now, t) }
                 }
@@ -843,7 +877,7 @@ private fun TrainLine(no: String, name: String, time: Long, delayMin: Int, src: 
 @Composable
 private fun TrainApproach(no: String, s: TrainSighting, passEpochSec: Long, now: Long, t: Strings) {
     val c = Phatak.c
-    val km = if (s.kmToGate < 3) "%.1f".format(s.kmToGate) else s.kmToGate.roundToInt().toString()
+    val km = if (s.kmToGate < 3) "%.1f".format(java.util.Locale.ROOT, s.kmToGate) else s.kmToGate.roundToInt().toString()
     // 30 km of line fits the strip; a train farther away waits at its left end
     val frac = (1f - (s.kmToGate / APPROACH_SPAN_KM).toFloat()).coerceIn(0.04f, 0.92f)
     val pulse by rememberInfiniteTransition(label = "train").animateFloat(0.35f, 0f, infiniteRepeatable(tween(1200), RepeatMode.Restart), label = "p")
@@ -904,8 +938,8 @@ private fun SourceChip(verified: Boolean, t: Strings) {
 private fun OpenInMaps(g: GateStatus, t: Strings) {
     val ctx = LocalContext.current
     FilledTonalButton(onClick = {
-        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/maps/search/?api=1&query=${g.gate.pos.lat},${g.gate.pos.lng}" +
-            (g.gate.placeId?.let { "&query_place_id=$it" } ?: ""))))
+        ctx.open(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/maps/search/?api=1&query=${g.gate.pos.lat},${g.gate.pos.lng}" +
+            (g.gate.placeId?.let { "&query_place_id=$it" } ?: ""))), t)
     }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
         Icon(Icons.Rounded.Directions, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text(t.navigate)
     }
@@ -928,15 +962,15 @@ private fun GateCard(g: GateStatus, t: Strings, now: Long) {
                     Spacer(Modifier.width(8.dp))
                     if (g.window.isNotEmpty()) SourceChip(g.verified, t)
                     Spacer(Modifier.weight(1f))
-                    Text("%.1f km".format(g.distanceKm), style = MaterialTheme.typography.bodySmall, color = c.muted)
+                    g.distanceKm?.let { Text(km(it), style = MaterialTheme.typography.bodySmall, color = c.muted) }
                 }
                 Text(g.gate.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 6.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(listOfNotNull(if (label.isNotEmpty()) "$label $value" else value, g.nearestStation?.let { "${t.near} ${it.name}" }).joinToString(" · "),
                     style = MaterialTheme.typography.bodySmall, color = c.muted)
                 AnimatedVisibility(expanded) {
                     Column {
-                        if (g.windowClose != null && g.windowOpen != null) { Spacer(Modifier.height(10.dp)); WindowBar(g.windowClose, g.windowOpen, now, l.fg, t) }
-                        g.window.take(3).forEach { p ->
+                        if (g.windowClose != null && g.windowOpen != null && !busyLine(g, now)) { Spacer(Modifier.height(10.dp)); WindowBar(g.windowClose, g.windowOpen, now, l.fg, t) }
+                        coming(g, now).forEach { p ->
                             TrainLine(p.trainNo, p.trainName, p.passEpochSec, p.delayMin, p.timeSource, t)
                             p.sighting?.let { TrainApproach(p.trainNo, it, p.passEpochSec, now, t) }
                         }
@@ -964,7 +998,7 @@ private fun BoardCard(b: StationBoard, t: Strings) {
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(b.station.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("${b.station.code} · %.1f km".format(b.station.distanceKm), style = MaterialTheme.typography.bodySmall, color = c.muted)
+                    Text("${b.station.code} · ${km(b.station.distanceKm)}", style = MaterialTheme.typography.bodySmall, color = c.muted)
                 }
                 SourceChip(b.liveAvailable, t)
             }
@@ -1017,7 +1051,7 @@ private fun SearchField(
 }
 
 @Composable
-private fun Suggestions(list: List<LiveSearch.Suggestion>, t: Strings, onPick: (LiveSearch.Suggestion) -> Unit) {
+private fun Suggestions(list: List<LiveSearch.Suggestion>, located: Boolean, t: Strings, onPick: (LiveSearch.Suggestion) -> Unit) {
     val c = Phatak.c
     Column(Modifier.fillMaxWidth().padding(top = 8.dp).glass(RoundedCornerShape(18.dp), strong = true)) {
         list.forEachIndexed { i, sug ->
@@ -1033,7 +1067,8 @@ private fun Suggestions(list: List<LiveSearch.Suggestion>, t: Strings, onPick: (
                     Text(title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     sub?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = c.muted, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 }
-                Text(if (km < 10) "%.1f km".format(km) else "%.0f km".format(km), style = MaterialTheme.typography.labelMedium, color = c.muted)
+                // without the user's location the distance would be from nowhere
+                if (located) Text(if (km < 10) km(km) else "${km.roundToInt()} km", style = MaterialTheme.typography.labelMedium, color = c.muted)
             }
         }
     }
@@ -1052,7 +1087,7 @@ private fun GateSearchTab(s: UiState, t: Strings, vm: MainViewModel) {
             SearchField("gate", t.gateHint, s.gateSearching, s.gateQuery, onClear = vm::clearGateSearch, onType = vm::onGateTyping) { q ->
                 focus.clearFocus(); vm.setGateQuery(q); vm.searchGate(q)
             }
-            if (s.gateSuggestions.isNotEmpty()) Suggestions(s.gateSuggestions, t) { focus.clearFocus(); vm.pickSuggestion(it) }
+            if (s.gateSuggestions.isNotEmpty()) Suggestions(s.gateSuggestions, s.user != null, t) { focus.clearFocus(); vm.pickSuggestion(it) }
         }
         s.gateProblem?.let { item { EmptyNote(problemText(it, t)) } }
         if (s.gateSearching && s.gateResults == null) items(2) { Skeleton(110.dp) }
@@ -1099,16 +1134,18 @@ private fun TrainTab(s: UiState, t: Strings, vm: MainViewModel) {
                         }
                         Text(tr.name, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.padding(top = 8.dp))
                         val (col, txt) = when {
+                            tr.next.isEmpty() -> c.muted to ""
                             !tr.live -> c.muted to t.timetableOnly
                             tr.delayMin > 0 -> c.closed to t.delayed(tr.delayMin)
                             else -> c.open to t.onTime
                         }
-                        Text(txt, style = MaterialTheme.typography.headlineLarge, color = col, modifier = Modifier.padding(top = 6.dp))
+                        if (tr.next.isEmpty()) Text(t.notRunning, style = MaterialTheme.typography.bodyLarge, color = c.muted, modifier = Modifier.padding(top = 6.dp))
+                        else Text(txt, style = MaterialTheme.typography.headlineLarge, color = col, modifier = Modifier.padding(top = 6.dp))
                         tr.lastSeen?.takeIf { tr.live }?.let {
                             Text("${t.lastSeen} $it", style = MaterialTheme.typography.bodyMedium, color = c.muted)
                         }
                         Spacer(Modifier.height(14.dp))
-                        Text(t.nextStops, style = MaterialTheme.typography.labelMedium, color = c.muted)
+                        if (tr.next.isNotEmpty()) Text(t.nextStops, style = MaterialTheme.typography.labelMedium, color = c.muted)
                         tr.next.forEachIndexed { i, n ->
                             Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Box(Modifier.size(12.dp).clip(CircleShape).background(if (i == 0) c.amber else c.cardBorder))
@@ -1119,6 +1156,7 @@ private fun TrainTab(s: UiState, t: Strings, vm: MainViewModel) {
                                 }
                                 Column(horizontalAlignment = Alignment.End) {
                                     Text(GateEngine.fmt(n.est), style = MaterialTheme.typography.titleMedium)
+                                    GateEngine.otherDay(n.est, Clock.now())?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = c.muted) }
                                     if (n.est != n.sched) Text(GateEngine.fmt(n.sched), style = MaterialTheme.typography.bodySmall, color = c.muted,
                                         textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough)
                                 }

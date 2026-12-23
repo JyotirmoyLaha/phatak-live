@@ -19,9 +19,9 @@ class Strings(lang: String) {
     val feat2 = t("Exact closing and reopening time", "बंद होने और खुलने का सही समय", "বন্ধ ও খোলার সঠিক সময়")
     val feat3 = t("Live train delays, verified online", "ट्रेन की लाइव देरी, ऑनलाइन जाँची हुई", "ট্রেনের লাইভ দেরি, অনলাইনে যাচাই করা")
     val allowLocation = t("Allow location", "लोकेशन की अनुमति दें", "লোকেশনের অনুমতি দিন")
-    val locationWhy = t("Your location stays on this phone. It is only used to find gates and stations near you.",
-        "आपकी लोकेशन इसी फ़ोन पर रहती है। इसका उपयोग सिर्फ़ पास के फाटक और स्टेशन खोजने में होता है।",
-        "আপনার লোকেশন এই ফোনেই থাকে। শুধু কাছের গেট আর স্টেশন খুঁজতে ব্যবহার হয়।")
+    val locationWhy = t("Only used to look up gates and stations near you on the map service. We never receive or keep it.",
+        "सिर्फ़ मैप सेवा पर आपके पास के फाटक और स्टेशन खोजने के लिए। यह हमें कभी नहीं मिलती।",
+        "শুধু ম্যাপ সেবায় আপনার কাছের গেট আর স্টেশন খুঁজতে ব্যবহার হয়। এটি আমরা কখনও পাই না।")
     val deniedTitle = t("Location is needed", "लोकेशन ज़रूरी है", "লোকেশন দরকার")
     val deniedBody = t("Without your location Phatak Live can't know which gates are near you. You can still search a gate or a train by name.",
         "लोकेशन के बिना Phatak Live नहीं जान सकता कि आपके पास कौन से फाटक हैं। आप फिर भी नाम से फाटक या ट्रेन खोज सकते हैं।",
@@ -34,6 +34,9 @@ class Strings(lang: String) {
     val continueWithout = t("Continue without location", "लोकेशन के बिना जारी रखें", "লোকেশন ছাড়া চালিয়ে যান")
     val gpsOff = t("Location (GPS) is off", "लोकेशन (GPS) बंद है", "লোকেশন (GPS) বন্ধ")
     val gpsOffBody = t("Turn it on to see gates near you.", "पास के फाटक देखने के लिए इसे चालू करें।", "কাছের গেট দেখতে এটি চালু করুন।")
+    val noFix = t("Your phone could not find its location. Move near a window or outside, then pull down to try again.",
+        "फ़ोन अपनी लोकेशन नहीं ढूंढ पाया। खिड़की के पास या बाहर जाएँ, फिर नीचे खींचकर दोबारा कोशिश करें।",
+        "ফোন নিজের লোকেশন খুঁজে পায়নি। জানালার কাছে বা বাইরে যান, তারপর নিচে টেনে আবার চেষ্টা করুন।")
     val turnOn = t("Turn on", "चालू करें", "চালু করুন")
 
     // header / status
@@ -46,6 +49,12 @@ class Strings(lang: String) {
     val noGates = t("No rail gate found on the map in this radius. Try 20 km or search a gate by name.",
         "इस दायरे में नक्शे पर कोई रेल फाटक नहीं मिला। 20 km चुनें या नाम से खोजें।",
         "এই দূরত্বে ম্যাপে কোনো রেল গেট পাওয়া যায়নি। 20 km বেছে নিন বা নাম দিয়ে খুঁজুন।")
+    val gatesUnsearched = t("The map could not be searched for gates right now. Check your internet and pull down to try again.",
+        "अभी नक्शे पर फाटक नहीं खोजे जा सके। इंटरनेट जाँचें और नीचे खींचकर दोबारा कोशिश करें।",
+        "এখন ম্যাপে গেট খোঁজা যায়নি। ইন্টারনেট দেখে নিচে টেনে আবার চেষ্টা করুন।")
+    val wentWrong = t("Something went wrong. Pull down to try again.", "कुछ गड़बड़ हुई। नीचे खींचकर दोबारा कोशिश करें।",
+        "কিছু একটা সমস্যা হয়েছে। নিচে টেনে আবার চেষ্টা করুন।")
+    val noApp = t("No app on this phone can open this.", "इस फ़ोन में इसे खोलने वाला कोई ऐप नहीं है।", "এই ফোনে এটি খোলার মতো কোনো অ্যাপ নেই।")
     val stations = t("Nearest stations", "नज़दीकी स्टेशन", "কাছের স্টেশন")
     val opensIn = t("Opens in", "खुलेगा", "খুলবে")
     val closesIn = t("Closes in", "बंद होगा", "বন্ধ হবে")
@@ -58,6 +67,9 @@ class Strings(lang: String) {
     val closed = t("CLOSED", "बंद", "বন্ধ")
     val closingSoon = t("CLOSING SOON", "जल्द बंद", "শীঘ্রই বন্ধ")
     val maybeClosed = t("MAY BE CLOSED", "बंद हो सकता है", "বন্ধ থাকতে পারে")
+    val busyLine = t("Busy line: opens only briefly between trains", "व्यस्त लाइन: ट्रेनों के बीच थोड़ी देर ही खुलता है", "ব্যস্ত লাইন: ট্রেনের ফাঁকে অল্প সময় খোলে")
+    val unknown = t("NOT KNOWN", "पता नहीं", "জানা নেই")
+    val unknownBody = t("No train times for this gate", "इस फाटक के लिए ट्रेन का समय नहीं है", "এই গেটের জন্য ট্রেনের সময় নেই")
     val live = t("LIVE", "लाइव", "লাইভ")
     val scheduled = t("TIMETABLE", "टाइमटेबल", "টাইমটেবিল")
     val closes = t("Closes", "बंद", "বন্ধ")
@@ -89,10 +101,13 @@ class Strings(lang: String) {
     val lastSeen = t("Last seen near", "आखिरी बार देखी गई", "শেষ দেখা গেছে")
 
     // problems (shown in the selected language)
-    val waitingLocation = t("Waiting for your location…", "आपकी लोकेशन का इंतज़ार…", "আপনার লোকেশনের অপেক্ষা…")
+    val noInternet = t("Could not search. Check your internet and try again.", "खोज नहीं हो पाई। इंटरनेट जाँचें और फिर कोशिश करें।",
+        "খোঁজা যায়নি। ইন্টারনেট দেখে আবার চেষ্টা করুন।")
     fun noGateFound(q: String) = t("No rail gate found for “$q”. Try a nearby town or station name.",
         "“$q” के लिए कोई रेल फाटक नहीं मिला। पास के शहर या स्टेशन का नाम लिखें।",
         "“$q”-এর জন্য কোনো রেল গেট পাওয়া যায়নি। কাছের শহর বা স্টেশনের নাম লিখুন।")
+    val notRunning = t("This train has no running days in the timetable now.", "टाइमटेबल में अभी इस ट्रेन के चलने के दिन नहीं हैं।",
+        "টাইমটেবিলে এখন এই ট্রেনের চলার দিন নেই।")
     fun noTrainFound(q: String) = t("No train found for “$q”. Try the 5-digit train number.",
         "“$q” के लिए कोई ट्रेन नहीं मिली। 5 अंकों का ट्रेन नंबर लिखें।",
         "“$q”-এর জন্য কোনো ট্রেন পাওয়া যায়নি। ৫ অঙ্কের ট্রেন নম্বর লিখুন।")

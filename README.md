@@ -112,15 +112,17 @@ works on the first day in any town in India.
 1. **Where you are.** GPS gives your location; the app shows the place name and the railway stations within your
    radius from its built-in rail database covering all of India.
 2. **Which gates are near.** Rail gates and level crossings around you, and near each nearby station, are looked up
-   live on the map. Look-alikes such as station entrances or streets named "Railway Gate Road" are filtered out.
+   live on the map. Look-alikes such as station entrances or streets named "Railway Gate Road" are filtered out. Gates
+   found once are remembered on the phone, so they show at once next time and stay when there is no internet.
 3. **Which trains pass them.** The built-in timetable covers trains across India, **including stations a train passes
    without stopping**: those trains close gates too.
 4. **When each train reaches the gate.** The gate is placed on the track between two consecutive stations, and the
    train's time at the gate is interpolated by distance.
 5. **Live check.** Live departures at the nearby stations give each train's real expected time, so its delay is applied
-   to the gate.
-6. **Gate status.** Closing windows are built and merged, and each gate is shown as **OPEN**, **CLOSING SOON** or
-   **CLOSED**, with a countdown and the train(s) causing it.
+   to the gate. Live data older than 15 minutes no longer counts as live.
+6. **Gate status.** Closing windows are built and merged, and each gate is shown as **OPEN**, **CLOSING SOON**,
+   **CLOSED**, or **MAY BE CLOSED** when only the timetable says so, with a countdown and the train(s) causing it. When
+   no train times are known for a gate it says **NOT KNOWN** instead of guessing "open".
 
 <br>
 
@@ -206,11 +208,13 @@ the status for any gate instead of curating a list or waiting for reports.
 
 <sub><b>07 &nbsp;—&nbsp; PRIVACY</b></sub>
 
-## Your location stays on your phone.
+## We never receive your location.
 
-- **Location** (precise or approximate, your choice) is used on the phone to find gates and stations near you. The app
+- **Location** (precise or approximate, your choice) is used to find gates and stations near you. The app
   explains this before Android asks, and works without it (search by name).
-- Map and live-train lookups go directly from your phone to the public map service, as when you open a map.
+- Map and live-train lookups, including your position for the search, go directly from your phone to the public map
+  service, as when you open a map.
+- Gates found near you are remembered on the phone only.
 - **No account, no ads, no analytics**, no notifications permission. We run no server and receive none of your data.
 - Timetable and station data are bundled in the app for offline use and may be out of date; live times are checked
   online, and every time is labelled **LIVE** or **TIMETABLE**.

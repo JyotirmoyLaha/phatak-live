@@ -1,5 +1,6 @@
 package com.phataklive.search
 
+import com.phataklive.data.Clock
 import com.phataklive.data.Fuzzy
 import com.phataklive.data.Gate
 import com.phataklive.data.Geo
@@ -12,7 +13,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
+import java.time.Instant
 import java.time.LocalDate
 import kotlin.math.abs
 
@@ -27,14 +30,17 @@ class LiveSearch(private val db: PhatakDb) {
         data class GateSearch(val radiusKm: Double, val center: LatLng? = null) : Call()
         /** a Maps search biased to [center] (the user when null); [radiusKm] null = anywhere in India */
         data class MapsSearch(val query: String, val center: LatLng? = null, val radiusKm: Double? = 30.0) : Call()
-        data class StationLive(val name: String, val code: String) : Call()
+        data class StationLive(val station: Station) : Call()
     }
 
-    /** Automatic scan: gates around the user, gates near the two nearest stations, live trains at the four nearest. */
-    fun nearbyPlan(radiusKm: Int, stations: List<Station>): List<Call> =
-        listOf<Call>(Call.GateSearch(radiusKm.toDouble())) +
-            stations.take(2).map { Call.MapsSearch("railway gate near ${it.name}", radiusKm = maxOf(radiusKm, 30).toDouble()) } +
-            stations.take(4).map { Call.StationLive(it.name, it.code) }
+    /**
+     * Automatic scan: live trains at the four nearest stations and, with [findGates], the gates around the user and
+     * near the two nearest stations. Gates don't move, so they are not looked up again on every refresh.
+     */
+    fun nearbyPlan(radiusKm: Int, stations: List<Station>, findGates: Boolean): List<Call> =
+        (if (!findGates) emptyList() else listOf<Call>(Call.GateSearch(radiusKm.toDouble())) +
+            stations.take(2).map { Call.MapsSearch("railway gate near ${it.name}", radiusKm = maxOf(radiusKm, 30).toDouble()) }) +
+            stations.take(4).map { Call.StationLive(it) }
 
     private fun english(q: String) = q.any { it in 'a'..'z' || it in 'A'..'Z' }
 
@@ -97,7 +103,7 @@ class LiveSearch(private val db: PhatakDb) {
         val stationsJob = async(Dispatchers.IO) { runCatching { db.findStations(Fuzzy.placePart(q).ifBlank { q }, 2) }.getOrDefault(emptyList()) }
         // the words as typed go too: Google corrects spelling best on the full text ("bali raliway crosing")
         val queries = (listOf(q) + if (english(q)) mapsVariants(q) else emptyList()).distinct()
-        val placeJobs = queries.map { mq -> async(Dispatchers.IO) { runCatching { GoogleMaps.searchPlaces(mq, user, null) }.getOrDefault(emptyList()) } }
+        val placeJobs = queries.map { mq -> async { runCatching { runInterruptible(Dispatchers.IO) { GoogleMaps.searchPlaces(mq, user, null) } }.getOrDefault(emptyList()) } }
         val gates = placeJobs.flatMap { it.await() }.filter { GoogleMaps.isGateName(it.name) }
             .distinctBy { "${it.name.lowercase()}|${(it.pos.lat * 500).toInt()}|${(it.pos.lng * 500).toInt()}" }
             .map { Gate(it.name, it.pos, it.placeId, "maps") to it.address }
@@ -107,36 +113,40 @@ class LiveSearch(private val db: PhatakDb) {
             stations.map { Suggestion.NearStation(it, Geo.km(user, it.pos)) }
     }
 
-    data class SearchResult(val gates: List<Gate>, val live: Map<String, GateEngine.LiveBoard>, val errors: Map<String, String>)
+    /** [gatesFailed]: no gate search got an answer, so an empty [gates] does not mean there are none. */
+    data class SearchResult(val gates: List<Gate>, val live: Map<String, GateEngine.LiveBoard>, val errors: Map<String, String>, val gatesFailed: Boolean)
 
     suspend fun run(calls: List<Call>, user: LatLng, radiusKm: Double): SearchResult = coroutineScope {
         val gates = ArrayList<Gate>()
         val live = HashMap<String, GateEngine.LiveBoard>()
         val errors = HashMap<String, String>()
         val jobs = calls.map { c ->
-            async(Dispatchers.IO) {
-                c to runCatching {
+            async {
+                // interruptible: a newer scan cancels this one's requests instead of leaving them to run on
+                c to runCatching { runInterruptible(Dispatchers.IO) {
                     when (c) {
                         is Call.GateSearch -> GoogleMaps.searchGates(c.center ?: user, c.radiusKm)
                         is Call.MapsSearch -> GoogleMaps.searchPlaces(c.query, c.center ?: user, c.radiusKm)
                             .filter { p -> GoogleMaps.isGateName(p.name) }
                             .map { Gate(it.name, it.pos, it.placeId, "maps") }
-                        is Call.StationLive -> GateEngine.LiveBoard(System.currentTimeMillis() / 1000, GoogleMaps.stationDepartures(c.name, c.code))
+                        is Call.StationLive -> GoogleMaps.stationDepartures(c.station.name, c.station.code, c.station.pos)
+                            .let { GateEngine.LiveBoard(Clock.now(), it) }
                     }
-                }
+                } }
             }
         }
         for ((c, r) in jobs.awaitAll()) {
             val v = r.getOrNull()
             when {
-                r.isFailure && c is Call.StationLive -> errors[c.code] = r.exceptionOrNull()?.message ?: "network error"
+                r.isFailure && c is Call.StationLive -> errors[c.station.code] = r.exceptionOrNull()?.message ?: "network error"
                 v is List<*> -> v.filterIsInstance<Gate>().forEach { g ->
-                    if (gates.none { Geo.km(it.pos, g.pos) < 0.08 || (it.name.equals(g.name, true) && Geo.km(it.pos, g.pos) < 0.3) }) gates += g
+                    if (gates.none { it.sameAs(g) }) gates += g
                 }
-                v is GateEngine.LiveBoard && c is Call.StationLive -> live[c.code] = v
+                v is GateEngine.LiveBoard && c is Call.StationLive -> live[c.station.code] = v
             }
         }
-        SearchResult(gates, live, errors)
+        val searches = jobs.map { it.await() }.filter { it.first !is Call.StationLive }
+        SearchResult(gates, live, errors, searches.isNotEmpty() && searches.all { it.second.isFailure })
     }
 
     // ------------------------------------------------------------------ live train status
@@ -154,44 +164,78 @@ class LiveSearch(private val db: PhatakDb) {
     private fun fiveDigits(s: String): String? =
         Regex("\\d{5}").find(s.map { if (it.isDigit()) '0' + Character.digit(it, 10) else it }.joinToString(""))?.value
 
-    /** A train by number or name: its current run from the timetable, verified against Google's live departures. */
-    suspend fun trainStatus(query: String): TrainStatus? {
-        val match = withContext(Dispatchers.IO) { db.findTrain(fiveDigits(query), query) } ?: return null
+    /**
+     * A train by number or name: its run now on the way (or the next one to start), checked against Google's live
+     * departures. In fog trains run many hours late, so a run that should have ended up to [LATE_SEC] ago is still
+     * looked for, and the next stops follow from where the train really is, not from the timetable.
+     */
+    suspend fun trainStatus(query: String): TrainStatus? = withContext(Dispatchers.IO) {
+        val match = db.findTrain(fiveDigits(query), query) ?: return@withContext null
         val no = match.no
-        val (days, route) = withContext(Dispatchers.IO) { db.route(no) }
+        val (days, route) = db.route(no)
         val halts = route.filterIndexed { i, s -> s.halt > 0 || i == 0 || i == route.lastIndex }
-        if (halts.size < 2) return null
-        val now = System.currentTimeMillis() / 1000
-        val today = LocalDate.now(GateEngine.IST)
+        if (halts.size < 2) return@withContext null
+        val now = Clock.now()
+        val runs = trainRuns(days, halts.first().depAbs, halts.last().arrAbs, now)
         fun epoch(start: LocalDate, absMin: Int) = start.atStartOfDay(GateEngine.IST).toEpochSecond() + absMin * 60L
-        // the run that is on the way now, else the next one to start
-        val start = (-4..2).map { today.plusDays(it.toLong()) }
-            .filter { (days shr (it.dayOfWeek.value - 1)) and 1 == 1 }
-            .firstOrNull { epoch(it, halts.last().arrAbs) + 3600 >= now } ?: return null
-        val upcoming = halts.filter { epoch(start, it.depAbs) >= now - 600 }.ifEmpty { listOf(halts.last()) }
 
-        // live: Google's departures at the next two stops
-        var delayMin = 0
-        var live = false
-        var lastSeen: String? = halts.lastOrNull { epoch(start, it.depAbs) < now }?.name
-        val platforms = HashMap<String, String>()
-        coroutineScope {
-            upcoming.take(2).map { s -> async(Dispatchers.IO) { s to runCatching { GoogleMaps.stationDepartures(s.name, s.code) }.getOrNull() } }
-                .awaitAll()
-        }.forEach { (s, rows) ->
-            val row = rows?.filter { it.realtime && it.trainNo == no }
-                ?.minByOrNull { abs((it.schedEpochSec ?: it.estEpochSec) - epoch(start, s.depAbs)) } ?: return@forEach
-            if (!live) {
-                live = true
-                delayMin = row.delayMin
-                row.trainPos?.let { p -> db.nearbyStations(p, 15.0, 1).firstOrNull()?.let { lastSeen = it.name } }
+        class Found(val run: LocalDate, val delaySec: Long, val pos: LatLng?, val platforms: Map<String, String>)
+        // where a run is listed live: at its next two stops, or at its last ones when it should have ended by now
+        fun askAt(run: LocalDate): List<PhatakDb.RouteStop> {
+            val departs = halts.dropLast(1)
+            return departs.filter { epoch(run, it.depAbs) >= now - 600 }.take(2).ifEmpty { departs.takeLast(2) }
+        }
+        val ask = runs.filter { epoch(it, halts.first().depAbs) - now < 6 * 3600 }.take(2)
+        val boards = coroutineScope {
+            ask.flatMap { askAt(it) }.distinctBy { it.code }.map { s ->
+                async { s.code to runCatching { runInterruptible(Dispatchers.IO) { GoogleMaps.stationDepartures(s.name, s.code, s.pos) } }.getOrNull() }
+            }.awaitAll().toMap()
+        }
+        val found = ask.firstNotNullOfOrNull { run ->
+            val rows = askAt(run).mapNotNull { s ->
+                val sched = epoch(run, s.depAbs)
+                boards[s.code]?.filter { it.realtime && it.trainNo == no }
+                    ?.map { it to it.estEpochSec - (it.schedEpochSec ?: sched) }
+                    // the same train number runs every day: only the row of this day's run counts
+                    ?.filter { (row, _) -> abs((row.schedEpochSec ?: row.estEpochSec) - sched) < 6 * 3600 }
+                    ?.minByOrNull { (row, _) -> abs((row.schedEpochSec ?: row.estEpochSec) - sched) }?.let { s to it }
             }
-            row.platform?.let { platforms[s.code] = it }
+            rows.firstOrNull()?.let { (_, r) ->
+                Found(run, r.second, r.first.trainPos, rows.mapNotNull { (s, x) -> x.first.platform?.let { s.code to it } }.toMap())
+            }
         }
-        val next = upcoming.take(3).map { s ->
-            val sched = epoch(start, s.depAbs)
-            NextStop(s.name, s.code, sched, sched + delayMin * 60L, platforms[s.code])
+        // without live data: the run the timetable has on the way now, else the next one
+        val run = found?.run ?: runs.firstOrNull { epoch(it, halts.last().arrAbs) + 3600 >= now }
+            ?: return@withContext TrainStatus(no, match.name, false, 0, null, emptyList(), match.exact, match.alternatives)
+        val delay = found?.delaySec ?: 0L
+        val next = halts.filter { epoch(run, it.depAbs) + delay >= now - 120 }.ifEmpty { listOf(halts.last()) }.take(3).map { s ->
+            // the last stop has no departure: its time is the arrival
+            val sched = epoch(run, if (s === halts.last()) s.arrAbs else s.depAbs)
+            NextStop(s.name, s.code, sched, sched + delay, found?.platforms?.get(s.code))
         }
-        return TrainStatus(no, match.name, live, delayMin, if (live) lastSeen else null, next, match.exact, match.alternatives)
+        val lastSeen = found?.let { f ->
+            f.pos?.let { p -> db.nearbyStations(p, 15.0, 1).firstOrNull()?.name }
+                ?: halts.lastOrNull { epoch(run, it.depAbs) + delay < now }?.name
+        }
+        TrainStatus(no, match.name, found != null, (delay / 60).toInt(), lastSeen, next, match.exact, match.alternatives)
+    }
+
+    companion object {
+        /** how long after its timetable end a run may still be on the way */
+        private const val LATE_SEC = 20 * 3600L
+
+        /**
+         * Start dates of the runs worth showing at [now], best first: those on the way by the timetable, those that
+         * should have ended up to [LATE_SEC] ago but may be late, then the next one to start (up to a week ahead,
+         * for weekly trains).
+         */
+        internal fun trainRuns(days: Int, firstDep: Int, lastArr: Int, now: Long): List<LocalDate> {
+            fun epoch(start: LocalDate, absMin: Int) = start.atStartOfDay(GateEngine.IST).toEpochSecond() + absMin * 60L
+            val today = Instant.ofEpochSecond(now).atZone(GateEngine.IST).toLocalDate()
+            val all = (-6L..7L).map { today.plusDays(it) }.filter { (days shr (it.dayOfWeek.value - 1)) and 1 == 1 }
+            val (onTheWay, late) = all.filter { epoch(it, firstDep) <= now && epoch(it, lastArr) + LATE_SEC >= now }
+                .partition { epoch(it, lastArr) >= now }
+            return onTheWay + late.sortedDescending() + listOfNotNull(all.firstOrNull { epoch(it, firstDep) > now })
+        }
     }
 }

@@ -13,8 +13,10 @@ import com.phataklive.data.Station
 import com.phataklive.data.StopTime
 import com.phataklive.data.TimeSource
 import com.phataklive.data.TrainSighting
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -36,9 +38,9 @@ import kotlin.math.roundToLong
  *     master's permission, given only when no other train is in the section. Windows of trains that follow each
  *     other closely are merged: the gate stays down.
  *
- * When the train reaches the gate: the offline timetable has every station the train passes,
- * including ones where it does not stop, so the gate is placed on the track segment between two
- * consecutive stations and the time is interpolated by distance along that segment.
+ * When the train reaches the gate: the offline data has every station the train passes, including ones where it
+ * does not stop, so the gate is placed on the track segment between two neighbouring stations and the time is
+ * interpolated by distance along that segment.
  * Live data (Google Maps station departures) shifts that time by the train's current delay.
  */
 class GateEngine(private val db: PhatakDb) {
@@ -62,8 +64,12 @@ class GateEngine(private val db: PhatakDb) {
         private const val MERGE_GAP_SEC = 180
         private const val STATION_LIMIT_KM = 0.6
         private const val MAX_OFF_TRACK_KM = 1.2
-        /** stops this far from a gate are searched for trains that run past it without stopping in between */
-        private const val SEGMENT_SEARCH_KM = 60.0
+        /** tried when no line passes within [MAX_OFF_TRACK_KM]: track that bends far away between two stations */
+        private const val WIDE_OFF_TRACK_KM = 2.5
+        /** a line this much farther from the gate than the nearest one is another railway, not the gate's */
+        private const val OTHER_LINE_KM = 0.8
+        /** live data older than this no longer counts as live */
+        const val LIVE_MAX_AGE_SEC = 15 * 60L
         /** a gate this close to a station is on that station's line: a through section must pass the station too */
         private const val ANCHOR_KM = 3.0
         private const val ANCHOR_OFF_KM = 1.5
@@ -81,6 +87,11 @@ class GateEngine(private val db: PhatakDb) {
             val t = java.time.Instant.ofEpochSecond(epochSec).atZone(IST)
             val h = t.hour % 12
             return "${if (h == 0) 12 else h}:${"%02d".format(java.util.Locale.ROOT, t.minute)} ${if (t.hour < 12) "AM" else "PM"}"
+        }
+        /** "26/12" in IST when [epochSec] is not today, else null: a weekly train's next run can be days away. */
+        fun otherDay(epochSec: Long, nowSec: Long): String? {
+            val d = Instant.ofEpochSecond(epochSec).atZone(IST).toLocalDate()
+            return if (d == Instant.ofEpochSecond(nowSec).atZone(IST).toLocalDate()) null else "${d.dayOfMonth}/${d.monthValue}"
         }
     }
 
@@ -100,11 +111,19 @@ class GateEngine(private val db: PhatakDb) {
 
     /** Run start dates whose call at minute [absMin] lands in [from, to]. */
     private fun runsInWindow(st: StopTime, absMin: Double, from: Long, to: Long): List<LocalDate> {
-        val today = LocalDate.now(IST)
-        return (-4..1).map { today.plusDays(it.toLong()) }.filter { d ->
-            runsOn(st.runningDays, d) && epoch(d, absMin) in from..to
+        val back = (absMin / 1440).toLong() + 1
+        var d = Instant.ofEpochSecond(from).atZone(IST).toLocalDate().minusDays(back)
+        val last = Instant.ofEpochSecond(to).atZone(IST).toLocalDate()
+        val out = ArrayList<LocalDate>(2)
+        while (d <= last) {
+            if (runsOn(st.runningDays, d) && epoch(d, absMin) in from..to) out += d
+            d = d.plusDays(1)
         }
+        return out
     }
+
+    /** Boards fetched recently enough to be called live: after a lost connection old ones must not pass as live. */
+    private fun fresh(live: Map<String, LiveBoard>, nowSec: Long) = live.filterValues { nowSec - it.fetchedEpochSec <= LIVE_MAX_AGE_SEC }
 
     private fun matchLive(board: LiveBoard?, trainNo: String, trainName: String, schedEpoch: Long): LiveDeparture? {
         if (board == null) return null
@@ -116,8 +135,21 @@ class GateEngine(private val db: PhatakDb) {
 
     // ---------------------------------------------------------------- live GPS position -> time
 
-    private val routes = java.util.concurrent.ConcurrentHashMap<String, List<PhatakDb.RouteStop>>()
-    private fun routeOf(no: String) = routes.getOrPut(no) { db.route(no).second }
+    // the timetable never changes while the app runs, so what is read from it is kept (up to a size)
+    private val routes = ConcurrentHashMap<String, List<PhatakDb.RouteStop>>()
+    private val calls = ConcurrentHashMap<String, List<Triple<StopTime, StopTime?, StopTime?>>>()
+    private val pastCache = ConcurrentHashMap<LatLng, Map<String, Placement>>()
+
+    private fun <K : Any, V : Any> ConcurrentHashMap<K, V>.keep(key: K, max: Int, make: () -> V): V {
+        get(key)?.let { return it }
+        val v = make()
+        if (size >= max) clear()
+        put(key, v)
+        return v
+    }
+
+    private fun routeOf(no: String) = routes.keep(no, 2500) { db.route(no).second }
+    private fun trainsAt(code: String) = calls.keep(code, 120) { db.trainsAt(code) }
 
     /**
      * When the train reaches timetable minute [targetAbs] of its run, worked out from the GPS position Google
@@ -157,20 +189,28 @@ class GateEngine(private val db: PhatakDb) {
         return maxOf(eta, nowSec)
     }
 
+    /** A run's row on a live board, and how late Google says it is there. */
+    private data class LiveMatch(val row: LiveDeparture, val board: LiveBoard, val delaySec: Long)
+
+    /** Google's delay for [row]: against its own scheduled time, or the timetable's when it gives none. */
+    private fun googleDelay(row: LiveDeparture, schedEpoch: Long) = row.estEpochSec - (row.schedEpochSec ?: schedEpoch)
+
     /**
      * This run's row on any fetched live board of a station on the train's route. Google's card for a station lists
      * only trains that stop there, so an express that runs through the gate's own station is found at the stations
      * where it stops (Barddhaman, Bolpur for Guskara). A fresh GPS position wins; otherwise the nearest station.
      */
-    private fun findLive(no: String, name: String, start: LocalDate, gate: LatLng, live: Map<String, LiveBoard>): Pair<LiveDeparture, LiveBoard>? {
-        var best: Pair<LiveDeparture, LiveBoard>? = null
+    private fun findLive(no: String, name: String, start: LocalDate, gate: LatLng, live: Map<String, LiveBoard>): LiveMatch? {
+        if (live.isEmpty()) return null
+        var best: LiveMatch? = null
         var bestScore = Double.MAX_VALUE
         for (rs in routeOf(no)) {
             val board = live[rs.code] ?: continue
-            val lv = matchLive(board, no, name, epoch(start, rs.depAbs.toDouble())) ?: continue
+            val sched = epoch(start, rs.depAbs.toDouble())
+            val lv = matchLive(board, no, name, sched) ?: continue
             val fresh = lv.trainPos != null && lv.trainPosEpochSec != null && board.fetchedEpochSec - lv.trainPosEpochSec < POS_MAX_AGE_SEC
             val score = Geo.km(gate, rs.pos) - if (fresh) 10_000 else 0
-            if (score < bestScore) { best = lv to board; bestScore = score }
+            if (score < bestScore) { best = LiveMatch(lv, board, googleDelay(lv, sched)); bestScore = score }
         }
         return best
     }
@@ -207,10 +247,8 @@ class GateEngine(private val db: PhatakDb) {
         return TrainSighting(st.name, st.distanceKm < 0.8, left.coerceAtLeast(0.0), ts)
     }
 
-    /** Delay in seconds for this run: from the train's GPS position when usable, else Google's estimate. */
-    private fun liveDelay(no: String, start: LocalDate, targetAbs: Double, lv: LiveDeparture?, nowSec: Long): Long {
-        if (lv == null) return 0L
-        val google = if (lv.schedEpochSec != null) lv.estEpochSec - lv.schedEpochSec else 0L
+    /** Delay in seconds for this run: from the train's GPS position when usable, else [google]'s estimate. */
+    private fun liveDelay(no: String, start: LocalDate, targetAbs: Double, lv: LiveDeparture, google: Long, nowSec: Long): Long {
         val sched = epoch(start, targetAbs)
         val byPos = positionEta(no, start, targetAbs, lv, nowSec)?.minus(sched)
         // a position that disagrees wildly with Google belongs to another run: ignore it
@@ -219,21 +257,22 @@ class GateEngine(private val db: PhatakDb) {
 
     // ---------------------------------------------------------------- gate placement
 
-    /** [leadMin]: how long before the train reaches the gate it goes down */
-    private data class Placement(val station: Station, val stop: StopTime, val gateAbsMin: Double, val offTrackKm: Double, val leadMin: Double,
-                                 /** runs past without a stop near the gate: its time is spread over a long section */
-                                 val throughTrain: Boolean = false)
+    private val stationCache = ConcurrentHashMap<String, Station>()
+    private fun stationOf(code: String): Station? = stationCache[code] ?: db.station(code)?.also { stationCache[code] = it }
 
-    private fun place(gate: LatLng, s: Station, self: StopTime, prev: StopTime?, next: StopTime?): Placement? {
+    /** [leadMin]: how long before the train reaches the gate it goes down */
+    private data class Placement(val station: Station, val stop: StopTime, val gateAbsMin: Double, val offTrackKm: Double, val leadMin: Double)
+
+    private fun place(gate: LatLng, s: Station, self: StopTime, prev: StopTime?, next: StopTime?, maxOffKm: Double): Placement? {
         // gate at this station: best possible fit, so the train is timed (and live-matched) here
         val atStation = Geo.km(gate, s.pos) < STATION_LIMIT_KM
         var best: Placement? = null
         var bestAlong = Double.NEGATIVE_INFINITY
         fun consider(other: StopTime?, forward: Boolean) {
             other ?: return
-            val o = db.station(other.stationCode) ?: return
+            val o = stationOf(other.stationCode) ?: return
             val (t, off) = Geo.project(gate, s.pos, o.pos)
-            if (!atStation && (t < -0.05 || t > 1.05 || off > MAX_OFF_TRACK_KM)) return
+            if (!atStation && (t < -0.05 || t > 1.05 || off > maxOffKm)) return
             val tc = t.coerceIn(0.0, 1.0)
             val abs: Double
             var lead: Double
@@ -271,40 +310,42 @@ class GateEngine(private val db: PhatakDb) {
 
     // ---------------------------------------------------------------- public API
 
-    private val pastCache = java.util.concurrent.ConcurrentHashMap<LatLng, Map<String, Placement>>()
-
     /** Every timetable train that passes [gate], timed once each from the station it fits best (the timetable never changes). */
-    private fun trainsPast(gate: LatLng): Map<String, Placement> = pastCache.getOrPut(gate) {
-        val stations = db.nearbyStations(gate, 10.0, limit = 4, passengerOnly = false)
+    private fun trainsPast(gate: LatLng): Map<String, Placement> = pastCache.keep(gate, 400) {
+        trainsWithin(gate, MAX_OFF_TRACK_KM).ifEmpty { trainsWithin(gate, WIDE_OFF_TRACK_KM) }
+    }
+
+    private fun trainsWithin(gate: LatLng, maxOffKm: Double): Map<String, Placement> {
+        val stations = db.nearbyStations(gate, 10.0, limit = 6, passengerOnly = false)
         val nearest = db.nearbyStations(gate, 10.0, limit = 1).firstOrNull()
         val bestByTrain = HashMap<String, Placement>()
         for (s in stations) {
-            for ((self, prev, next) in db.trainsAt(s.code)) {
-                val p = place(gate, s, self, prev, next) ?: continue
+            for ((self, prev, next) in trainsAt(s.code)) {
+                val p = place(gate, s, self, prev, next, maxOffKm) ?: continue
                 val cur = bestByTrain[self.trainNo]
                 if (cur == null || p.offTrackKm < cur.offTrackKm) bestByTrain[self.trainNo] = p
             }
         }
+        // where two railways run near each other, only the one the gate stands on closes it
+        bestByTrain.values.minOfOrNull { it.offTrackKm }?.let { own -> bestByTrain.values.removeAll { it.offTrackKm > own + OTHER_LINE_KM } }
 
-        // trains that run through without stopping anywhere near the gate: their timetable jumps from a stop
-        // far on one side to a stop far on the other (Khana -> Bolpur past Guskara). Any pair of consecutive
-        // stops whose line runs past the gate counts. When the gate is next to a station, that station must lie
-        // on the same line too, so a chord of some other railway that happens to cross near the gate is ignored.
+        // long hops with no known station in between: any whose straight line runs past the gate counts. When the
+        // gate is next to a station, that station must lie on the same line too, so a chord of some other railway
+        // that happens to cross near the gate is ignored.
         val nearCodes = stations.map { it.code }.toHashSet()
         val anchor = nearest?.takeIf { Geo.km(gate, it.pos) < ANCHOR_KM }
-        for ((a, b) in db.segmentsPast(gate, SEGMENT_SEARCH_KM, MAX_OFF_TRACK_KM)) {
+        for ((a, b) in db.hopsPast(gate, maxOffKm)) {
             if (a.code in nearCodes || b.code in nearCodes) continue          // already timed above
             if (anchor != null) {
                 val (t, off) = Geo.project(anchor.pos, a.pos, b.pos)
                 if (t !in -0.05..1.05 || off > ANCHOR_OFF_KM) continue
             }
-            for ((self, prev, next) in db.trainsAt(a.code)) {
+            for ((self, _, next) in trainsAt(a.code)) {
                 if (next?.stationCode != b.code || self.trainNo in bestByTrain) continue
-                val p = place(gate, a, self, null, next) ?: continue
-                bestByTrain[self.trainNo] = p.copy(throughTrain = true)
+                place(gate, a, self, null, next, maxOffKm)?.let { bestByTrain[self.trainNo] = it }
             }
         }
-        bestByTrain
+        return bestByTrain
     }
 
     /**
@@ -315,7 +356,8 @@ class GateEngine(private val db: PhatakDb) {
     fun liveStationsFor(gates: List<LatLng>, have: Set<String>, max: Int): List<Station> {
         val dist = HashMap<String, Double>()
         var open = ArrayList<Set<String>>()
-        for (g in gates) for (no in trainsPast(g).keys) {
+        // a train that passes several gates is asked for once, at the first gate it passes
+        for ((no, g) in gates.flatMap { g -> trainsPast(g).keys.map { it to g } }.distinctBy { it.first }) {
             val halts = routeOf(no).filter { it.halt > 0 && Geo.km(g, it.pos) <= LIVE_STATION_KM }
             if (halts.isEmpty() || halts.any { it.code in have }) continue
             halts.forEach { dist[it.code] = min(dist[it.code] ?: Double.MAX_VALUE, Geo.km(g, it.pos)) }
@@ -331,7 +373,9 @@ class GateEngine(private val db: PhatakDb) {
         return picked.mapNotNull { db.station(it) }
     }
 
-    fun gateStatus(gate: Gate, user: LatLng, live: Map<String, LiveBoard>, nowSec: Long): GateStatus {
+    /** Status of [gate] at [nowSec]; [user] is null while the phone's location is not known. */
+    fun gateStatus(gate: Gate, user: LatLng?, boards: Map<String, LiveBoard>, nowSec: Long): GateStatus {
+        val live = fresh(boards, nowSec)
         val nearest = db.nearbyStations(gate.pos, 10.0, limit = 1).firstOrNull()
         val from = nowSec - (OPEN_AFTER_MIN + MAX_LEAD_MIN) * 60L
         val to = nowSec + LOOKAHEAD_MIN * 60L
@@ -342,11 +386,10 @@ class GateEngine(private val db: PhatakDb) {
             for (start in runsInWindow(p.stop, p.gateAbsMin, from - LATE_LOOKBACK_SEC, to)) {
                 val sched = epoch(start, p.gateAbsMin)
                 val found = findLive(no, p.stop.trainName, start, gate.pos, live)
-                val lv = found?.first
-                val board = found?.second
+                val lv = found?.row
                 // special trains (0xxxx) run only in some seasons (summer specials in December): only when Google lists them
                 if (lv == null && no.startsWith("0")) continue
-                val delaySec = liveDelay(no, start, p.gateAbsMin, lv, nowSec)
+                val delaySec = if (found == null) 0L else liveDelay(no, start, p.gateAbsMin, found.row, found.delaySec, nowSec)
                 val pass = sched + delaySec
                 val close = pass - (p.leadMin * 60).roundToLong()
                 val open = pass + OPEN_AFTER_MIN * 60
@@ -356,19 +399,24 @@ class GateEngine(private val db: PhatakDb) {
                     closeEpochSec = close, openEpochSec = open,
                     delayMin = (delaySec / 60).toInt(),
                     timeSource = if (lv != null) TimeSource.LIVE else TimeSource.SCHEDULED,
-                    liveCheckedEpochSec = if (lv != null) board?.fetchedEpochSec else null,
+                    liveCheckedEpochSec = found?.board?.fetchedEpochSec,
                     viaStation = p.station.name,
                     sighting = sighting(no, gate.pos, lv, nowSec),
                 )
             }
         }
 
-        // live trains Google lists that the offline timetable does not have (specials, new trains)
+        // live trains Google lists that the offline timetable does not have (specials, new trains). A train the
+        // timetable knows but does not bring past this gate leaves the station on another line: it is not added.
         if (nearest != null && Geo.km(gate.pos, nearest.pos) < 3.0) {
             val board = live[nearest.code]
             val travelSec = (Geo.km(gate.pos, nearest.pos) / 40.0 * 3600).toLong()   // ~40 km/h near a station
-            val names = bestByTrain.values.map { it.stop.trainName.lowercase() }.toHashSet()
-            board?.rows?.filter { it.realtime && (it.trainNo?.let { no -> no !in bestByTrain } ?: (it.trainName.lowercase() !in names)) }?.forEach { lv ->
+            val known = trainsAt(nearest.code)
+            val knownNames = known.mapTo(HashSet()) { it.first.trainName.lowercase() }
+            bestByTrain.values.mapTo(knownNames) { it.stop.trainName.lowercase() }
+            fun isKnown(lv: LiveDeparture): Boolean = bestByTrain.isNotEmpty() &&
+                (lv.trainNo?.let { it in bestByTrain || routeOf(it).isNotEmpty() } ?: (lv.trainName.lowercase() in knownNames))
+            board?.rows?.filter { it.realtime && !isKnown(it) }?.forEach { lv ->
                 val close = lv.estEpochSec - travelSec - TYPICAL_LEAD_MIN * 60
                 val open = lv.estEpochSec + travelSec + OPEN_AFTER_MIN * 60
                 if (open < from || close > to) return@forEach
@@ -378,12 +426,17 @@ class GateEngine(private val db: PhatakDb) {
         }
 
         passes.sortBy { it.closeEpochSec }
-        return summarize(gate, Geo.km(user, gate.pos), nearest, passes, nowSec)
+        val distKm = user?.let { Geo.km(it, gate.pos) }
+        // no train of the timetable could be placed here: saying "open" would be a guess
+        if (bestByTrain.isEmpty() && passes.isEmpty()) return GateStatus(gate, distKm, nearest, GateState.UNKNOWN,
+            "No train times known for this gate", "", false, emptyList())
+        return summarize(gate, distKm, nearest, passes, nowSec)
     }
 
-    private fun summarize(gate: Gate, distKm: Double, nearest: Station?, passes: List<GatePass>, now: Long): GateStatus {
-        // merge overlapping / back-to-back windows: the gate does not go up between them
-        data class Window(var close: Long, var open: Long, val trains: MutableList<GatePass>)
+    private class Window(var close: Long, var open: Long, val trains: MutableList<GatePass>)
+
+    /** Merges overlapping / back-to-back windows ([passes] sorted by closing time): the gate does not go up between them. */
+    private fun windowsOf(passes: List<GatePass>): List<Window> {
         val windows = ArrayList<Window>()
         for (p in passes) {
             val last = windows.lastOrNull()
@@ -391,7 +444,11 @@ class GateEngine(private val db: PhatakDb) {
                 last.open = maxOf(last.open, p.openEpochSec); last.trains += p
             } else windows += Window(p.closeEpochSec, p.openEpochSec, mutableListOf(p))
         }
-        windows.removeAll { it.open < now }
+        return windows
+    }
+
+    private fun summarize(gate: Gate, distKm: Double?, nearest: Station?, passes: List<GatePass>, now: Long): GateStatus {
+        val windows = windowsOf(passes).filter { it.open >= now }
 
         fun describe(w: Window): String = w.trains.joinToString("\n") { t ->
             val src = if (t.timeSource == TimeSource.LIVE) {
@@ -408,12 +465,15 @@ class GateEngine(private val db: PhatakDb) {
 
         val current = windows.firstOrNull { now in it.close..it.open }
         val upcoming = windows.firstOrNull { it.close > now }
+        // a live train itself must keep the gate down now; one that only follows a timetable train closely does not count yet
+        val confirmed = windowsOf(passes.filter { it.timeSource == TimeSource.LIVE }).any { now in it.close..it.open }
         val (state, headline, detail, verified) = when {
-            // no train in it is confirmed by live data: the timetable says a train is due, but it may be late
-            current != null && current.trains.none { it.timeSource == TimeSource.LIVE } -> Quad(GateState.MAYBE_CLOSED,
+            // no train passing now is confirmed by live data: the timetable says one is due, but it may be late
+            current != null && !confirmed -> Quad(GateState.MAYBE_CLOSED,
                 "Gate may be closed · opens ~${fmt(current.open)}", describe(current), false)
+            // confirmed by a live train passing now (others in the same closing time may be from the timetable)
             current != null -> Quad(GateState.CLOSED,
-                "Gate CLOSED · opens ~${fmt(current.open)}", describe(current), allLive(current))
+                "Gate CLOSED · opens ~${fmt(current.open)}", describe(current), true)
             upcoming != null && upcoming.close - now <= SOON_MIN * 60 -> Quad(GateState.CLOSING_SOON,
                 "Closing at ~${fmt(upcoming.close)} (in ${((upcoming.close - now) / 60).coerceAtLeast(0)} min)",
                 describe(upcoming), allLive(upcoming))
@@ -431,16 +491,19 @@ class GateEngine(private val db: PhatakDb) {
     private data class Quad(val a: GateState, val b: String, val c: String, val d: Boolean)
 
     /** Next trains at a station: timetable rows, shifted and confirmed by live data where available. */
-    fun board(station: Station, live: LiveBoard?, liveError: String?, nowSec: Long): com.phataklive.data.StationBoard {
+    fun board(station: Station, fetched: LiveBoard?, liveError: String?, nowSec: Long): com.phataklive.data.StationBoard {
+        val live = fetched?.takeIf { nowSec - it.fetchedEpochSec <= LIVE_MAX_AGE_SEC }
         val to = nowSec + LOOKAHEAD_MIN * 60L
         val rows = ArrayList<BoardRow>()
         val seen = HashSet<String>()
-        for ((self, _, _) in db.trainsAt(station.code)) {
+        for ((self, _, _) in trainsAt(station.code)) {
             val absMin = self.depAbs.toDouble()
-            for (start in runsInWindow(self, absMin, nowSec - 6 * 3600, to)) {
+            for (start in runsInWindow(self, absMin, nowSec - if (live == null) 120 else LATE_LOOKBACK_SEC, to)) {
                 val sched = epoch(start, absMin)
                 val lv = matchLive(live, self.trainNo, self.trainName, sched)
-                val delay = liveDelay(self.trainNo, start, absMin, lv, nowSec)
+                // same rule as at the gate: seasonal specials only count when Google lists them
+                if (lv == null && self.trainNo.startsWith("0")) continue
+                val delay = if (lv == null) 0L else liveDelay(self.trainNo, start, absMin, lv, googleDelay(lv, sched), nowSec)
                 val t = sched + delay
                 if (t < nowSec - 120 || t > to) continue
                 if (self.halt == 0 && lv == null && t > nowSec + 90 * 60) continue   // far-off pass-throughs: less noise
@@ -454,6 +517,6 @@ class GateEngine(private val db: PhatakDb) {
                 rows += BoardRow(lv.trainNo ?: "—", lv.trainName, lv.estEpochSec, lv.delayMin, TimeSource.LIVE, lv.platform, true)
         }
         rows.sortBy { it.timeEpochSec }
-        return com.phataklive.data.StationBoard(station, rows, live != null, liveError)
+        return com.phataklive.data.StationBoard(station, rows, live?.rows?.any { it.realtime } == true, liveError)
     }
 }

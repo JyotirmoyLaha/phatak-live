@@ -39,7 +39,13 @@ data class Gate(
     val placeId: String?,
     /** where the gate came from ("maps": Google Maps search) */
     val source: String,
-)
+) {
+    /** The same crossing listed twice: very close, or the same name a little apart. */
+    fun sameAs(o: Gate): Boolean {
+        val d = Geo.km(pos, o.pos)
+        return d < 0.08 || (d < 0.3 && name.equals(o.name, ignoreCase = true))
+    }
+}
 
 enum class TimeSource { LIVE, SCHEDULED }
 
@@ -61,12 +67,16 @@ data class GatePass(
     val sighting: TrainSighting? = null,
 )
 
-/** MAYBE_CLOSED: only the timetable says a train is passing now; no live data confirms it (it may be running late) */
+/**
+ * MAYBE_CLOSED: only the timetable says a train is passing now; no live data confirms it (it may be running late).
+ * UNKNOWN: no train of the timetable could be placed at this gate, so the app cannot say whether it is open.
+ */
 enum class GateState { CLOSED, CLOSING_SOON, MAYBE_CLOSED, OPEN, UNKNOWN }
 
 data class GateStatus(
     val gate: Gate,
-    val distanceKm: Double,
+    /** null when the user's location is not known */
+    val distanceKm: Double?,
     val nearestStation: Station?,
     val state: GateState,
     val headline: String,

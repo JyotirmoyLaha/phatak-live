@@ -71,7 +71,7 @@ fun UpdateDialog(
                 Spacer(Modifier.height(12.dp))
                 Text(t.updateTitle, style = MaterialTheme.typography.titleLarge, color = c.onHeader)
                 Spacer(Modifier.height(4.dp))
-                Text(t.updateAvailable(info.version) + if (info.apkSize > 0) " · %.1f MB".format(info.apkSize / 1e6) else "",
+                Text(t.updateAvailable(info.version) + if (info.apkSize > 0) " · %.1f MB".format(java.util.Locale.ROOT, info.apkSize / 1e6) else "",
                     style = MaterialTheme.typography.bodyMedium, color = c.onHeaderMuted, textAlign = TextAlign.Center)
             }
             HorizontalDivider(color = Color.White.copy(alpha = 0.10f))

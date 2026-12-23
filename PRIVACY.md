@@ -1,6 +1,6 @@
 # Phatak Live: Privacy Policy
 
-_Last updated: 14 November 2026_
+_Last updated: 23 December 2026_
 
 Phatak Live is an independent app that shows the status of railway level crossings (gates) near you.
 It is built to work with as little of your data as possible.
@@ -11,7 +11,8 @@ It is built to work with as little of your data as possible.
 |---|---|---|
 | **Your location** (precise or approximate, your choice) | To find the rail gates and stations near you | Used on your phone. To look up gates, the place name and live train times, the app sends map searches near your location directly to the public map service, the same as opening a map. It is never sent to us. |
 | **Text you type** in gate or train search | To search for that gate or train | Sent as a map search, or matched on your phone |
-| **Language and radius settings** | To remember your choice | Stored only on your phone |
+| **Language, theme and radius settings** | To remember your choice | Stored only on your phone |
+| **Gates found near you** (name and place of the gate) | To show them at once next time, also without internet | Stored only on your phone; removed with the app or its data |
 
 ## What the app does not do
 
@@ -29,7 +30,7 @@ It is built to work with as little of your data as possible.
 
 ## Updates
 
-Once per launch the app checks this project's GitHub releases page for a newer version. GitHub receives a
+When you open it, at most about twice a day, the app checks this project's GitHub releases page for a newer version. GitHub receives a
 standard web request (like visiting the page); no personal data is included.
 
 ## Children

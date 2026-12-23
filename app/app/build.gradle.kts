@@ -20,8 +20,8 @@ android {
         applicationId = "com.phataklive"
         minSdk = 29
         targetSdk = 36
-        versionCode = 26
-        versionName = "1.4.3"
+        versionCode = 27
+        versionName = "1.4.4"
 
     }
 
@@ -79,4 +79,5 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
+    testImplementation("org.xerial:sqlite-jdbc:3.46.1.3")      // unit tests query the real assets/phatak.db
 }
